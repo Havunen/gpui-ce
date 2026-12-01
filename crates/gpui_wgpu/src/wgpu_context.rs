@@ -900,10 +900,6 @@ impl WgpuContext {
         }
 
         let device = Self::create_device(adapter, extra_requirements).await?;
-        let error_scope = device
-            .device
-            .push_error_scope(wgpu::ErrorFilter::Validation);
-
         let test_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: caps.formats[0],
@@ -916,9 +912,13 @@ impl WgpuContext {
             view_formats: vec![],
         };
 
-        surface.configure(&device.device, &test_config);
-
-        let error = error_scope.pop().await;
+        // This device has no uncaptured-error handler yet, and WGPU's default one
+        // panics, so an out-of-memory swapchain must be caught here to try the
+        // next adapter.
+        let error = capture_errors(&device.device, || {
+            surface.configure(&device.device, &test_config)
+        })
+        .await;
         if let Some(e) = error {
             anyhow::bail!("surface configuration failed: {e}");
         }
@@ -1017,6 +1017,17 @@ fn renderer_tier(adapter: &wgpu::Adapter) -> RendererTier {
     }
 }
 
+/// Runs `operation` and returns the validation or out-of-memory error it raised,
+/// instead of leaving it to the device's uncaptured-error handler.
+#[cfg(not(target_family = "wasm"))]
+async fn capture_errors(device: &wgpu::Device, operation: impl FnOnce()) -> Option<wgpu::Error> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    operation();
+    let out_of_memory = out_of_memory.pop().await;
+    validation.pop().await.or(out_of_memory)
+}
+
 fn install_device_callbacks(
     device: &wgpu::Device,
 ) -> (
@@ -1073,7 +1084,49 @@ fn parse_pci_id(id: &str) -> anyhow::Result<u32> {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
-    use super::{NativeBackend, SoftwareAdapterPolicy, parse_pci_id};
+    use super::{NativeBackend, SoftwareAdapterPolicy, WgpuContext, capture_errors, parse_pci_id};
+
+    #[test]
+    fn capture_errors_returns_out_of_memory_instead_of_leaving_it_uncaptured() {
+        let _gpu_test_guard = crate::test_gpu::guard();
+        let context = match WgpuContext::new_headless(None) {
+            Ok(context) => context,
+            Err(error) => {
+                eprintln!("skipping out-of-memory test: no GPU: {error:#}");
+                return;
+            }
+        };
+        // Exhausting a CPU or unified-memory adapter would exhaust system memory.
+        if context.adapter.get_info().device_type != wgpu::DeviceType::DiscreteGpu {
+            eprintln!("skipping out-of-memory test: needs a discrete GPU");
+            return;
+        }
+        let device = &context.device;
+        let descriptor = wgpu::BufferDescriptor {
+            label: Some("out_of_memory_test"),
+            size: device.limits().max_buffer_size & !wgpu::COPY_BUFFER_ALIGNMENT.wrapping_sub(1),
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        };
+        let mut buffers = Vec::new();
+        // 1024 buffers of WGPU's default 256 MiB limit exceed any GPU's memory.
+        let error = (0..1024).find_map(|_| {
+            gpui::block_on(capture_errors(device, || {
+                buffers.push(device.create_buffer(&descriptor))
+            }))
+        });
+        drop(buffers);
+
+        assert!(
+            matches!(error, Some(wgpu::Error::OutOfMemory { .. })),
+            "expected a captured out-of-memory error, got {error:?}"
+        );
+        assert_eq!(
+            context.uncaptured_error_slot().lock().unwrap().take(),
+            None,
+            "the out-of-memory error must not reach the uncaptured-error handler"
+        );
+    }
 
     #[test]
     fn native_backend_fallbacks_are_individually_initialized() {
