@@ -57,7 +57,7 @@ impl raw_window_handle::HasWindowHandle for SafeHwnd {
     fn window_handle(
         &self,
     ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
-        let hwnd = std::num::NonZeroIsize::new(self.raw.0 as isize)
+        let hwnd = std::num::NonZeroIsize::new(self.raw as isize)
             .ok_or(raw_window_handle::HandleError::Unavailable)?;
         let raw = raw_window_handle::Win32WindowHandle::new(hwnd).into();
         // The renderer is detached in WM_DESTROY before this HWND goes away.

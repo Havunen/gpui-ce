@@ -1,7 +1,7 @@
 // Windows APIs used by gpui_windows, including its tests.
 // Explicit method filters include signature dependencies without unused COM methods.
 Windows.Data.Xml.Dom.IXmlDocumentStatics::{}
-Windows.Data.Xml.Dom.XmlDocument::{CreateElement, AppendChild}
+Windows.Data.Xml.Dom.XmlDocument::{CreateInstance, CreateElement, AppendChild}
 Windows.Data.Xml.Dom.XmlElement::{AppendChild, SetAttribute, put_InnerText}
 Windows.Foundation.TypedEventHandler
 Windows.UI.Color
@@ -13,7 +13,7 @@ Windows.UI.Notifications.ToastNotification::{CreateToastNotification, put_Tag, a
 Windows.UI.Notifications.ToastNotificationManager::{CreateToastNotifier, CreateToastNotifierWithId}
 Windows.UI.Notifications.ToastNotifier::{Show, Hide}
 Windows.UI.ViewManagement.UIColorType
-Windows.UI.ViewManagement.UISettings::{GetColorValue, get_AutoHideScrollBars}
+Windows.UI.ViewManagement.UISettings::{CreateInstance, GetColorValue, get_AutoHideScrollBars}
 Windows.Win32.APPMODEL_ERROR_NO_PACKAGE
 Windows.Win32.APTTYPEQUALIFIER_IMPLICIT_MTA
 Windows.Win32.APTTYPE_MTA
@@ -140,6 +140,7 @@ Windows.Win32.D3D_FEATURE_LEVEL_11_1
 Windows.Win32.D3D_PRIMITIVE_TOPOLOGY
 Windows.Win32.D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
 Windows.Win32.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP
+Windows.Win32.DATA_S_SAMEFORMATETC
 Windows.Win32.DCompositionCreateDevice
 Windows.Win32.DEVICE_NOTIFY_WINDOW_HANDLE
 Windows.Win32.DIRECTMANIPULATION_CONFIGURATION_INTERACTION
@@ -156,6 +157,7 @@ Windows.Win32.DIRECTMANIPULATION_STATUS
 Windows.Win32.DIRECTMANIPULATION_VIEWPORT_OPTIONS_DISABLEPIXELSNAPPING
 Windows.Win32.DIRECTMANIPULATION_VIEWPORT_OPTIONS_MANUALUPDATE
 Windows.Win32.DM_POINTERHITTEST
+Windows.Win32.DRAGDROP_S_CANCEL
 Windows.Win32.DROPEFFECT_COPY
 Windows.Win32.DROPEFFECT_MOVE
 Windows.Win32.DROPEFFECT_NONE
@@ -479,7 +481,6 @@ Windows.Win32.IObjectArray::{GetAt, GetCount}
 Windows.Win32.IObjectCollection::{AddObject}
 Windows.Win32.IPropertyStore::{Commit, GetAt, GetCount, SetValue}
 Windows.Win32.ISequentialStream::{}
-Windows.Win32.IShellFolder::{ParseDisplayName}
 Windows.Win32.IShellItem::{GetDisplayName}
 Windows.Win32.IShellItemArray::{BindToHandler, GetCount, GetItemAt}
 Windows.Win32.IShellLinkW::{GetDescription, SetArguments, SetDescription, SetIconLocation, SetPath}
@@ -568,7 +569,6 @@ Windows.Win32.RevokeDragDrop
 Windows.Win32.SHCreateItemFromParsingName
 Windows.Win32.SHCreateShellItemArrayFromIDLists
 Windows.Win32.SHDoDragDrop
-Windows.Win32.SHGetDesktopFolder
 Windows.Win32.SHParseDisplayName
 Windows.Win32.SHOpenFolderAndSelectItems
 Windows.Win32.SIGDN_FILESYSPATH
@@ -602,6 +602,7 @@ Windows.Win32.SW_RESTORE
 Windows.Win32.SW_SHOWDEFAULT
 Windows.Win32.SW_SHOWMAXIMIZED
 Windows.Win32.SW_SHOWNOACTIVATE
+Windows.Win32.S_FALSE
 Windows.Win32.S_OK
 Windows.Win32.ScreenToClient
 Windows.Win32.SendInput

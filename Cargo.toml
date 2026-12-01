@@ -217,10 +217,10 @@ objc2-screen-capture-kit = { version = "0.3", default-features = false, features
   "objc2-core-media",
 ] }
 semver = { version = "1", features = ["serde"] }
-# Keep these compatible with the checked-in windows-bindgen 0.100 bindings.
-windows-collections = "0.100"
-windows-core = "0.100"
-windows-link = "0.100"
+# Keep these compatible with the checked-in windows-bindgen 0.101 bindings.
+windows-collections = "0.101"
+windows-core = "0.101"
+windows-link = "0.101"
 tokio = { version = "1" }
 gpui_util = { path = "./crates/gpui_ce_util/", version = "0.4.0", package = "gpui_ce_util" }
 xim = { path = "./crates/xim/", package = "gpui_xim" }
@@ -280,9 +280,9 @@ wayland-protocols = "0.32"
 wayland-protocols-plasma = "0.3"
 wayland-protocols-wlr = "0.3"
 web-sys = "0.3"
-windows-numerics = "0.100"
-windows-registry = "0.100"
-windows-version = "0.100"
+windows-numerics = "0.101"
+windows-registry = "0.101"
+windows-version = "0.101"
 x11-dl = "2.21"
 x11rb = "0.14"
 xkbcommon = { version = "0.9", default-features = false }

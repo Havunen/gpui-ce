@@ -387,6 +387,7 @@ mod tests {
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT as u32,
                 None,
+                0,
                 D3D11_SDK_VERSION as u32,
                 Some(&mut device),
                 None,

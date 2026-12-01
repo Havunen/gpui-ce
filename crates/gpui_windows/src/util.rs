@@ -9,35 +9,38 @@ use windows_core::BOOL;
 use crate::*;
 use gpui::*;
 
-// Win32 handles returned directly by windows-bindgen 0.100 need explicit
-// validation before they can be used as fallible API results.
-macro_rules! handle_is_invalid {
-    ($($handle:ty => $invalid_minus_one:expr),* $(,)?) => { $(
-        impl $handle {
-            pub(crate) fn is_invalid(self) -> bool {
-                self.0.is_null() || ($invalid_minus_one && self.0 as isize == -1)
-            }
-        }
-    )* };
+/// Some handle-returning APIs use either NULL or INVALID_HANDLE_VALUE for failure.
+pub(crate) fn invalid_handle<T>(handle: *mut T) -> bool {
+    handle.is_null() || handle.addr() == usize::MAX
 }
 
-macro_rules! handle_result {
-    ($($handle:ty),* $(,)?) => { $(
-        impl $handle {
-            pub(crate) fn ok(self) -> windows_core::Result<Self> {
-                if self.is_invalid() {
-                    Err(windows_core::Error::from_thread())
-                } else {
-                    Ok(self)
-                }
-            }
-        }
-    )* };
+pub(crate) fn non_null_handle<T>(handle: *mut T) -> windows_core::Result<*mut T> {
+    if handle.is_null() {
+        Err(windows_core::Error::from_thread())
+    } else {
+        Ok(handle)
+    }
 }
 
-handle_is_invalid!(HANDLE => true, HWND => false, HINSTANCE => false,
-    HMONITOR => true, HIMC => true, HPOWERNOTIFY => false);
-handle_result!(HANDLE, HWND, HINSTANCE, HPOWERNOTIFY);
+/// Collect a native out parameter only after the call succeeds.
+pub(crate) fn com_output<T: Default>(
+    call: impl FnOnce(&mut T) -> windows_core::HRESULT,
+) -> windows_core::Result<T> {
+    let mut value = T::default();
+    call(&mut value).ok()?;
+    Ok(value)
+}
+
+/// The factory must return an owned interface matching the requested IID on success.
+pub(crate) unsafe fn create_interface<T: windows_core::Interface>(
+    call: impl FnOnce(&windows_core::GUID, *mut *mut std::ffi::c_void) -> windows_core::HRESULT,
+) -> windows_core::Result<T> {
+    let raw = com_output(|out| call(&T::IID, out))?;
+    if raw.is_null() {
+        return Err(E_POINTER.into());
+    }
+    Ok(unsafe { T::from_raw(raw) })
+}
 
 pub(crate) trait HiLoWord {
     fn hiword(&self) -> u16;
@@ -48,37 +51,37 @@ pub(crate) trait HiLoWord {
 
 impl HiLoWord for WPARAM {
     fn hiword(&self) -> u16 {
-        ((self.0 >> 16) & 0xFFFF) as u16
+        ((*self >> 16) & 0xFFFF) as u16
     }
 
     fn loword(&self) -> u16 {
-        (self.0 & 0xFFFF) as u16
+        (*self & 0xFFFF) as u16
     }
 
     fn signed_hiword(&self) -> i16 {
-        ((self.0 >> 16) & 0xFFFF) as i16
+        ((*self >> 16) & 0xFFFF) as i16
     }
 
     fn signed_loword(&self) -> i16 {
-        (self.0 & 0xFFFF) as i16
+        (*self & 0xFFFF) as i16
     }
 }
 
 impl HiLoWord for LPARAM {
     fn hiword(&self) -> u16 {
-        ((self.0 >> 16) & 0xFFFF) as u16
+        ((*self >> 16) & 0xFFFF) as u16
     }
 
     fn loword(&self) -> u16 {
-        (self.0 & 0xFFFF) as u16
+        (*self & 0xFFFF) as u16
     }
 
     fn signed_hiword(&self) -> i16 {
-        ((self.0 >> 16) & 0xFFFF) as i16
+        ((*self >> 16) & 0xFFFF) as i16
     }
 
     fn signed_loword(&self) -> i16 {
-        (self.0 & 0xFFFF) as i16
+        (*self & 0xFFFF) as i16
     }
 }
 
@@ -139,22 +142,19 @@ pub(crate) fn load_cursor(style: CursorStyle) -> Option<HCURSOR> {
     };
     Some(
         *(*lock.get_or_init(|| {
-            HICON(
-                unsafe {
-                    LoadImageW(
-                        None,
-                        name,
-                        IMAGE_CURSOR as u32,
-                        0,
-                        0,
-                        (LR_DEFAULTSIZE | LR_SHARED) as u32,
-                    )
-                    .ok()
-                }
-                .log_err()
-                .unwrap_or_default()
-                .0,
-            )
+            unsafe {
+                crate::non_null_handle(LoadImageW(
+                    None,
+                    windows_core::PCWSTR(name.as_ptr().cast()),
+                    IMAGE_CURSOR as u32,
+                    0,
+                    0,
+                    (LR_DEFAULTSIZE | LR_SHARED) as u32,
+                ))
+            }
+            .log_err()
+            .unwrap_or_default()
+            .cast::<HICON__>()
             .into()
         })),
     )

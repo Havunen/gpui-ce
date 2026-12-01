@@ -243,7 +243,7 @@ fn dx12_supported() -> Result<bool> {
             0x800,
         )
     };
-    if module.0.is_null() {
+    if module.is_null() {
         return Ok(false);
     }
     let result = (|| {
@@ -812,7 +812,7 @@ impl Dx12Renderer {
             );
         }
         // Match the native renderer's DirectWrite gamma and subpixel settings.
-        let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let factory = crate::direct_write::create_dwrite_factory()?;
         let params: IDWriteRenderingParams1 = unsafe { factory.CreateRenderingParams()? }.cast()?;
         renderer.set_font_rasterization_settings(FontRasterizationSettings::new(
             unsafe { params.GetGamma() },
@@ -974,25 +974,22 @@ mod tests {
     impl HiddenDx12Window {
         fn new() -> Result<Self> {
             use crate::bindings::Windows::Win32::{CreateWindowExW, WS_OVERLAPPED};
-            Ok(Self(
-                unsafe {
-                    CreateWindowExW(
-                        0,
-                        windows_core::w!("STATIC"),
-                        windows_core::w!("gpui dx12 renderer test"),
-                        WS_OVERLAPPED as u32,
-                        0,
-                        0,
-                        200,
-                        100,
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                }
-                .ok()?,
-            ))
+            Ok(Self(crate::non_null_handle(unsafe {
+                CreateWindowExW(
+                    0,
+                    windows_core::w!("STATIC"),
+                    windows_core::w!("gpui dx12 renderer test"),
+                    WS_OVERLAPPED as u32,
+                    0,
+                    0,
+                    200,
+                    100,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            })?))
         }
 
         /// A DX12 window renderer with the same DX11 fallback `WindowRenderer::new` uses.
@@ -1015,7 +1012,7 @@ mod tests {
         }
 
         fn destroy(&mut self) {
-            if !self.0.is_invalid() {
+            if !self.0.is_null() {
                 let _ = unsafe { crate::bindings::Windows::Win32::DestroyWindow(self.0) }.ok();
                 self.0 = HWND::default();
             }

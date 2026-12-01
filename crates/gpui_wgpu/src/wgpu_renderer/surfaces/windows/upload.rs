@@ -2,7 +2,8 @@ use super::bindings::Windows::Win32::{
     D3D11_MAPPED_SUBRESOURCE, ID3D11DeviceContext, ID3D11Texture2D,
 };
 use super::{
-    capture_size, capture_texture_descriptor, source_descriptor, validate_capture_descriptor,
+    capture_size, capture_texture_descriptor, source_descriptor, source_device_and_context,
+    validate_capture_descriptor,
 };
 use anyhow::{Context as _, Result};
 
@@ -29,10 +30,7 @@ impl UploadedTexture {
         descriptor.MiscFlags = 0;
         let size = capture_size(&descriptor);
 
-        let source_device =
-            unsafe { source.GetDevice() }.context("getting capture D3D11 device")?;
-        let context = unsafe { source_device.GetImmediateContext() }
-            .context("getting capture D3D11 context")?;
+        let (source_device, context) = source_device_and_context(source)?;
         let mut staging = None;
         unsafe {
             source_device.CreateTexture2D(&descriptor, None, Some(std::ptr::addr_of_mut!(staging)))

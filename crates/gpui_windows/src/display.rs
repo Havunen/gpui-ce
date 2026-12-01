@@ -28,10 +28,10 @@ unsafe impl Sync for WindowsDisplay {}
 
 impl WindowsDisplay {
     pub(crate) fn new(display_id: DisplayId) -> Option<Self> {
-        let handle = HMONITOR(u64::from(display_id) as _);
+        let handle = u64::from(display_id) as _;
         let info = get_monitor_info(handle).log_err()?;
-        let monitor_size = info.Base.rcMonitor;
-        let work_area = info.Base.rcWork;
+        let monitor_size = info.base.rcMonitor;
+        let work_area = info.base.rcWork;
         let uuid = generate_uuid(&info.szDevice);
         let scale_factor = get_scale_factor_for_monitor(handle).log_err()?;
         let physical_size = size(
@@ -68,14 +68,14 @@ impl WindowsDisplay {
     }
 
     pub(crate) fn display_id_for_monitor(monitor: HMONITOR) -> DisplayId {
-        DisplayId::new(monitor.0 as u64)
+        DisplayId::new(monitor as u64)
     }
 
     pub fn primary_monitor() -> Option<Self> {
         // https://devblogs.microsoft.com/oldnewthing/20070809-00/?p=25643
         const POINT_ZERO: POINT = POINT { x: 0, y: 0 };
         let monitor = unsafe { MonitorFromPoint(POINT_ZERO, MONITOR_DEFAULTTOPRIMARY as u32) };
-        if monitor.is_invalid() {
+        if crate::util::invalid_handle(monitor) {
             log::error!(
                 "can not find the primary monitor: {}",
                 std::io::Error::last_os_error()
@@ -99,7 +99,7 @@ impl WindowsDisplay {
             y: (center.y.as_f32() * self.scale_factor) as i32,
         };
         let monitor = unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONULL as u32) };
-        if monitor.is_invalid() {
+        if crate::util::invalid_handle(monitor) {
             false
         } else {
             let Some(display) = WindowsDisplay::new(Self::display_id_for_monitor(monitor)) else {
@@ -151,7 +151,7 @@ fn available_monitors() -> SmallVec<[HMONITOR; 4]> {
             None,
             None,
             Some(monitor_enum_proc),
-            LPARAM(&mut monitors as *mut _ as _),
+            &mut monitors as *mut _ as _,
         )
         .ok()
         .log_err();
@@ -165,20 +165,15 @@ unsafe extern "system" fn monitor_enum_proc(
     _place: *mut RECT,
     data: LPARAM,
 ) -> BOOL {
-    let monitors = data.0 as *mut SmallVec<[HMONITOR; 4]>;
+    let monitors = data as *mut SmallVec<[HMONITOR; 4]>;
     unsafe { (*monitors).push(hmonitor) };
     BOOL(1)
 }
 
 fn get_monitor_info(hmonitor: HMONITOR) -> anyhow::Result<MONITORINFOEXW> {
     let mut monitor_info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
-    monitor_info.Base.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    let status = unsafe {
-        GetMonitorInfoW(
-            hmonitor,
-            &mut monitor_info as *mut MONITORINFOEXW as *mut MONITORINFO,
-        )
-    };
+    monitor_info.base.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let status = unsafe { GetMonitorInfoW(hmonitor, (&raw mut monitor_info).cast()) };
     if status.as_bool() {
         Ok(monitor_info)
     } else {

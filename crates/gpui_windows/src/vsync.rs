@@ -10,11 +10,11 @@ use anyhow::{Context, Result};
 use gpui_util::ResultExt;
 
 static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
-    let mut frequency = 0;
+    let mut frequency = crate::bindings::Windows::Win32::LARGE_INTEGER::default();
     // On systems that run Windows XP or later, the function will always succeed and
     // will thus never return zero.
     unsafe { QueryPerformanceFrequency(&mut frequency).ok().unwrap() };
-    frequency as u64
+    unsafe { frequency.QuadPart as u64 }
 });
 
 const VSYNC_INTERVAL_THRESHOLD: Duration = Duration::from_millis(1);
@@ -59,7 +59,7 @@ fn get_dwm_interval() -> Result<Duration> {
         ..Default::default()
     };
     unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut timing_info).ok() }?;
-    let interval = retrieve_duration(timing_info.qpcRefreshPeriod.0, *QPC_TICKS_PER_SECOND);
+    let interval = retrieve_duration(timing_info.qpcRefreshPeriod, *QPC_TICKS_PER_SECOND);
     // Check for interval values that are impossibly low. A 29 microsecond
     // interval was seen (from a qpcRefreshPeriod of 60).
     if interval < VSYNC_INTERVAL_THRESHOLD {

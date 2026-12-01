@@ -158,19 +158,19 @@ impl WindowsWindowInner {
             _ => None,
         };
         if let Some(n) = handled {
-            LRESULT(n)
+            n
         } else {
             unsafe { DefWindowProcW(handle, msg, wparam, lparam) }
         }
     }
 
     fn handle_end_session_msg(&self, wparam: WPARAM) -> Option<isize> {
-        if wparam.0 != 0 {
+        if wparam != 0 {
             unsafe {
                 SendMessageW(
                     self.platform_window_handle,
                     WM_GPUI_END_SESSION as u32,
-                    WPARAM(self.validation_number),
+                    self.validation_number,
                     LPARAM::default(),
                 );
             }
@@ -198,7 +198,7 @@ impl WindowsWindowInner {
             let monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL as u32) };
             // minimize the window can trigger this event too, in this case,
             // monitor is invalid, we do nothing.
-            if !monitor.is_invalid() && self.state.display.get().handle != monitor {
+            if !crate::util::invalid_handle(monitor) && self.state.display.get().handle != monitor {
                 // we will get the same monitor if we only have one
                 self.state.display.set(WindowsDisplay::new(
                     WindowsDisplay::display_id_for_monitor(monitor),
@@ -224,7 +224,7 @@ impl WindowsWindowInner {
         let boarder_offset = &self.state.border_offset;
 
         unsafe {
-            let minmax_info = &mut *(lparam.0 as *mut MINMAXINFO);
+            let minmax_info = &mut *(lparam as *mut MINMAXINFO);
             minmax_info.ptMinTrackSize.x = min_size.width.scale(scale_factor).as_f32() as i32
                 + boarder_offset.width_offset.get();
             minmax_info.ptMinTrackSize.y = min_size.height.scale(scale_factor).as_f32() as i32
@@ -236,7 +236,7 @@ impl WindowsWindowInner {
     fn handle_size_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
         // Don't resize the renderer when the window is minimized, but record that it was minimized so
         // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
-        if wparam.0 == SIZE_MINIMIZED as usize {
+        if wparam == SIZE_MINIMIZED as usize {
             self.state
                 .restore_from_minimized
                 .set(self.state.callbacks.request_frame.take());
@@ -308,9 +308,7 @@ impl WindowsWindowInner {
         // https://github.com/rust-windowing/winit/blob/9674d8ceef6976326fe9583a81f2e684daac05d6/winit-win32/src/event_loop.rs#L1234-L1243
         if self.state.dragging.get() {
             self.state.dragging.set(false);
-            let _ = unsafe {
-                PostMessageW(Some(handle), WM_LBUTTONUP as u32, WPARAM(0), LPARAM(0)).ok()
-            };
+            let _ = unsafe { PostMessageW(Some(handle), WM_LBUTTONUP as u32, 0, 0).ok() };
         }
 
         unsafe {
@@ -322,7 +320,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_timer_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
-        if wparam.0 == SIZE_MOVE_LOOP_TIMER_ID {
+        if wparam == SIZE_MOVE_LOOP_TIMER_ID {
             WindowsDispatcher::drain_modal_tasks(&mut self.main_receiver.clone());
             self.handle_paint_msg(handle)
         } else {
@@ -342,6 +340,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
+        self.destroyed.set(true);
         self.revoke_drag_drop();
         self.state.direct_manipulation.detach();
         #[cfg(feature = "windows-wgpu")]
@@ -362,8 +361,8 @@ impl WindowsWindowInner {
             PostMessageW(
                 Some(self.platform_window_handle),
                 WM_GPUI_CLOSE_ONE_WINDOW as u32,
-                WPARAM(self.validation_number),
-                LPARAM(handle.0 as isize),
+                self.validation_number,
+                handle as isize,
             )
             .ok()
             .log_err();
@@ -444,7 +443,7 @@ impl WindowsWindowInner {
             |keystroke, prefer_character_input| {
                 PlatformInput::KeyDown(KeyDownEvent {
                     keystroke,
-                    is_held: lparam.0 & (0x1 << 30) > 0,
+                    is_held: lparam & (0x1 << 30) > 0,
                     prefer_character_input,
                 })
             },
@@ -680,7 +679,7 @@ impl WindowsWindowInner {
         unsafe {
             ImmSetCompositionWindow(
                 *ctx,
-                &COMPOSITIONFORM {
+                &mut COMPOSITIONFORM {
                     dwStyle: (CFS_POINT as u32),
                     ptCurrentPos: caret_position,
                     ..Default::default()
@@ -691,7 +690,7 @@ impl WindowsWindowInner {
 
             ImmSetCandidateWindow(
                 *ctx,
-                &CANDIDATEFORM {
+                &mut CANDIDATEFORM {
                     dwStyle: (CFS_CANDIDATEPOS as u32),
                     ptCurrentPos: caret_position,
                     ..Default::default()
@@ -738,7 +737,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_ime_composition_inner(&self, ctx: HIMC, lparam: LPARAM) -> Option<isize> {
-        let lparam = lparam.0 as u32;
+        let lparam = lparam as u32;
         if lparam == 0 {
             // Japanese IME may send this message with lparam = 0, which indicates that
             // there is no composition string.
@@ -789,12 +788,12 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
-        if !self.hide_title_bar || self.state.is_fullscreen() || wparam.0 == 0 {
+        if !self.hide_title_bar || self.state.is_fullscreen() || wparam == 0 {
             return None;
         }
 
         unsafe {
-            let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
+            let params = lparam as *mut NCCALCSIZE_PARAMS;
             let saved_top = (*params).rgrc[0].top;
             let result = DefWindowProcW(handle, WM_NCCALCSIZE as u32, wparam, lparam);
             (*params).rgrc[0].top = saved_top;
@@ -802,7 +801,7 @@ impl WindowsWindowInner {
                 let dpi = GetDpiForWindow(handle);
                 (*params).rgrc[0].top += get_frame_thicknessx(dpi);
             }
-            Some(result.0)
+            Some(result)
         }
     }
 
@@ -863,8 +862,8 @@ impl WindowsWindowInner {
             let mut a11y = self.state.a11y.borrow_mut();
             let a11y = a11y.as_mut()?;
             a11y.adapter.handle_wm_getobject(
-                accesskit_windows::WPARAM(wparam.0),
-                accesskit_windows::LPARAM(lparam.0),
+                accesskit_windows::WPARAM(wparam),
+                accesskit_windows::LPARAM(lparam),
                 &mut a11y.activation_handler,
             )?
         };
@@ -935,7 +934,7 @@ impl WindowsWindowInner {
             }
         } else {
             // For non-maximized windows, use the suggested RECT from the system
-            let rect = unsafe { &*(lparam.0 as *const RECT) };
+            let rect = unsafe { &*(lparam as *const RECT) };
             let width = rect.right - rect.left;
             let height = rect.bottom - rect.top;
             // this will emit `WM_SIZE` and `WM_MOVE` right here
@@ -962,7 +961,7 @@ impl WindowsWindowInner {
 
     fn handle_display_change_msg(&self, handle: HWND) -> Option<isize> {
         let new_monitor = unsafe { MonitorFromWindow(handle, MONITOR_DEFAULTTONULL as u32) };
-        if new_monitor.is_invalid() {
+        if crate::util::invalid_handle(new_monitor) {
             log::error!("No monitor detected!");
             return None;
         }
@@ -1097,7 +1096,7 @@ impl WindowsWindowInner {
 
         // Since these are handled in handle_nc_mouse_up_msg we must prevent the default window proc
         if button == MouseButton::Left {
-            match wparam.0 as i32 {
+            match wparam as i32 {
                 HTMINBUTTON => self.state.nc_button_pressed.set(Some(HTMINBUTTON)),
                 HTMAXBUTTON => self.state.nc_button_pressed.set(Some(HTMAXBUTTON)),
                 HTCLOSE => self.state.nc_button_pressed.set(Some(HTCLOSE)),
@@ -1143,7 +1142,7 @@ impl WindowsWindowInner {
         if button == MouseButton::Left
             && let Some(last_pressed) = last_pressed
         {
-            let handled = match (wparam.0 as i32, last_pressed) {
+            let handled = match (wparam as i32, last_pressed) {
                 (HTMINBUTTON, HTMINBUTTON) if self.is_minimizable => {
                     unsafe { ShowWindowAsync(handle, SW_MINIMIZE).ok().log_err() };
                     true
@@ -1184,11 +1183,9 @@ impl WindowsWindowInner {
     fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
         let had_cursor = self.state.current_cursor.get().is_some();
 
-        self.state.current_cursor.set(if lparam.0 == 0 {
-            None
-        } else {
-            Some(HICON(lparam.0 as _))
-        });
+        self.state
+            .current_cursor
+            .set(if lparam == 0 { None } else { Some(lparam as _) });
 
         if had_cursor != self.state.current_cursor.get().is_some() {
             unsafe { SetCursor(self.state.current_cursor.get()) };
@@ -1230,12 +1227,12 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
-        if wparam.0 != 0 {
-            self.state.click_state.system_update(wparam.0);
+        if wparam != 0 {
+            self.state.click_state.system_update(wparam);
             self.state.border_offset.update(handle).log_err();
             // system settings may emit a window message which wants to take the refcell self.state, so drop it
 
-            self.system_settings().update(wparam.0);
+            self.system_settings().update(wparam);
         } else {
             self.handle_system_theme_changed(handle, lparam)?;
         };
@@ -1246,7 +1243,7 @@ impl WindowsWindowInner {
     fn handle_system_theme_changed(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
         // lParam is a pointer to a string that indicates the area containing the system parameter
         // that was changed.
-        let parameter = PCWSTR::from_raw(lparam.0 as _);
+        let parameter = PCWSTR::from_raw(lparam as _);
         if unsafe { !parameter.is_null() && !parameter.is_empty() }
             && let Some(parameter_string) = unsafe { parameter.to_string() }.log_err()
         {
@@ -1274,8 +1271,8 @@ impl WindowsWindowInner {
             PostMessageW(
                 Some(self.platform_window_handle),
                 WM_GPUI_KEYBOARD_LAYOUT_CHANGED as u32,
-                WPARAM(self.validation_number),
-                LPARAM(0),
+                self.validation_number,
+                0,
             )
             .ok()
             .log_err();
@@ -1284,14 +1281,14 @@ impl WindowsWindowInner {
     }
 
     fn handle_window_visibility_changed(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
-        if wparam.0 == 1 {
+        if wparam == 1 {
             self.draw_window(handle, false);
         }
         None
     }
 
     fn handle_device_lost(&self, lparam: LPARAM) -> Option<isize> {
-        let devices = lparam.0 as *const DirectXDevices;
+        let devices = lparam as *const DirectXDevices;
         let devices = unsafe { &*devices };
         match self
             .state
@@ -1495,7 +1492,7 @@ struct ImeContext {
 impl ImeContext {
     fn get(hwnd: HWND) -> Option<Self> {
         let himc = unsafe { ImmGetContext(hwnd) };
-        if himc.is_invalid() {
+        if crate::util::invalid_handle(himc) {
             return None;
         }
         Some(Self { hwnd, himc })
@@ -1532,7 +1529,7 @@ mod ime_move_tests {
 
     impl HiddenWindow {
         fn new() -> Result<Self> {
-            let handle = unsafe {
+            let handle = crate::non_null_handle(unsafe {
                 CreateWindowExW(
                     0,
                     w!("STATIC"),
@@ -1547,8 +1544,7 @@ mod ime_move_tests {
                     None,
                     None,
                 )
-            }
-            .ok()?;
+            })?;
             let window = Self(handle);
             // Match update_ime_enabled: text inputs use the thread's default context.
             unsafe { ImmAssociateContextEx(handle, Default::default(), IACE_DEFAULT as u32) }

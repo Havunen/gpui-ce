@@ -29,8 +29,11 @@ pub(crate) struct DirectManipulationHandler {
 impl DirectManipulationHandler {
     pub fn new(window: HWND, scale_factor: f32) -> Result<Self> {
         unsafe {
-            let manager: IDirectManipulationManager =
-                CoCreateInstance(&DirectManipulationManager, None, CLSCTX_INPROC_SERVER)?;
+            let manager: IDirectManipulationManager = CoCreateInstance(
+                &DirectManipulationManager,
+                None,
+                CLSCTX_INPROC_SERVER as u32,
+            )?;
 
             let update_manager: IDirectManipulationUpdateManager = manager.GetUpdateManager()?;
 
@@ -91,7 +94,7 @@ impl DirectManipulationHandler {
             let pointer_id = wparam.loword() as u32;
             let mut pointer_type = POINTER_INPUT_TYPE::default();
             if GetPointerType(pointer_id, &mut pointer_type).ok().is_ok()
-                && pointer_type == POINTER_INPUT_TYPE(PT_TOUCHPAD as u32)
+                && pointer_type == PT_TOUCHPAD as u32
             {
                 self.viewport.SetContact(pointer_id).ok().log_err();
             }
@@ -107,9 +110,7 @@ impl DirectManipulationHandler {
     pub fn drain_events(&self) -> Vec<PlatformInput> {
         std::mem::take(&mut *self.state.pending_events.borrow_mut())
     }
-}
 
-impl DirectManipulationHandler {
     pub(crate) fn detach(&self) {
         let Some(registration) = self.registration.take() else {
             return;
@@ -214,26 +215,29 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
         viewport: windows_core::Ref<'_, IDirectManipulationViewport>,
         current: DIRECTMANIPULATION_STATUS,
         previous: DIRECTMANIPULATION_STATUS,
-    ) -> windows_core::Result<()> {
+    ) -> windows_core::HRESULT {
         self.0
-            .get()?
-            .on_viewport_status_changed(viewport, current, previous)
+            .get()
+            .and_then(|state| state.on_viewport_status_changed(viewport, current, previous))
+            .into()
     }
 
     fn OnViewportUpdated(
         &self,
         _viewport: windows_core::Ref<'_, IDirectManipulationViewport>,
-    ) -> windows_core::Result<()> {
-        self.0.get()?;
-        Ok(())
+    ) -> windows_core::HRESULT {
+        self.0.get().map(|_| ()).into()
     }
 
     fn OnContentUpdated(
         &self,
         _viewport: windows_core::Ref<'_, IDirectManipulationViewport>,
         content: windows_core::Ref<'_, IDirectManipulationContent>,
-    ) -> windows_core::Result<()> {
-        self.0.get()?.on_content_updated(content)
+    ) -> windows_core::HRESULT {
+        self.0
+            .get()
+            .and_then(|state| state.on_content_updated(content))
+            .into()
     }
 }
 
@@ -256,12 +260,7 @@ impl GestureState {
         if current == DIRECTMANIPULATION_READY {
             self.end_gesture();
 
-            // Reset the content transform so the viewport is ready for the next gesture.
-            // ZoomToRect triggers a second RUNNING -> READY cycle, so prevent an infinite loop here.
-            let scale = self.last_scale.replace(1.0);
-            let x = self.last_x_offset.replace(0.0);
-            let y = self.last_y_offset.replace(0.0);
-            if scale != 1.0 || x != 0.0 || y != 0.0 {
+            self.reset_transform(|| {
                 if let Some(viewport) = viewport.as_ref() {
                     unsafe {
                         viewport
@@ -276,10 +275,20 @@ impl GestureState {
                             .log_err();
                     }
                 }
-            }
+            });
         }
 
         Ok(())
+    }
+
+    fn reset_transform(&self, zoom_to_viewport: impl FnOnce()) {
+        // ZoomToRect can synchronously deliver RUNNING -> READY again.
+        let scale = self.last_scale.replace(1.0);
+        let x = self.last_x_offset.replace(0.0);
+        let y = self.last_y_offset.replace(0.0);
+        if scale != 1.0 || x != 0.0 || y != 0.0 {
+            zoom_to_viewport();
+        }
     }
 
     fn on_content_updated(
@@ -381,4 +390,41 @@ impl GestureState {
 fn float_equals(f1: f32, f2: f32) -> bool {
     const EPSILON_SCALE: f32 = 0.00001;
     (f1 - f2).abs() < EPSILON_SCALE * f1.abs().max(f2.abs()).max(EPSILON_SCALE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CO_E_OBJNOTCONNECTED, DirectManipulationEventHandler, GESTURES, GestureState,
+        IDirectManipulationViewportEventHandler, Registration, S_OK,
+    };
+    use std::rc::Rc;
+
+    #[test]
+    fn retained_gesture_handler_rejects_calls_after_teardown() {
+        let state = Rc::new(GestureState::new(std::ptr::null_mut(), 1.0));
+        let registration = Registration::new(&GESTURES, &state);
+        let handler: IDirectManipulationViewportEventHandler =
+            DirectManipulationEventHandler(registration.callback()).into();
+        assert_eq!(unsafe { handler.OnViewportUpdated(None) }, S_OK);
+        drop(registration);
+        assert_eq!(
+            unsafe { handler.OnViewportUpdated(None) },
+            CO_E_OBJNOTCONNECTED
+        );
+    }
+
+    #[test]
+    fn resetting_the_viewport_can_reenter_ready() {
+        let state = GestureState::new(std::ptr::null_mut(), 1.0);
+        state.last_scale.set(2.0);
+        state.last_x_offset.set(-1.0);
+        state.last_y_offset.set(3.0);
+        let mut reset = false;
+        state.reset_transform(|| {
+            reset = true;
+            state.reset_transform(|| panic!("reset requested during ZoomToRect"));
+        });
+        assert!(reset);
+    }
 }

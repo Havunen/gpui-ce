@@ -373,12 +373,11 @@ impl DirectXRenderer {
                         .render_target_view
                         .as_ref()
                         .context("missing render target view")?,
-                    clear_color,
+                    clear_color.as_ptr(),
                 );
             }
-            device_context
-                .OMSetRenderTargets(Some(slice::from_ref(&resources.render_target_view)), None);
-            device_context.RSSetViewports(Some(slice::from_ref(&resources.viewport)));
+            device_context.OMSetRenderTargets(1, Some(&resources.render_target_view), None);
+            device_context.RSSetViewports(1, Some(&resources.viewport));
             set_scissor(device_context, self.full_scissor());
         }
         Ok(())
@@ -416,7 +415,7 @@ impl DirectXRenderer {
 
             self.resources.take();
             if let Some(devices) = &self.devices {
-                devices.device_context.OMSetRenderTargets(None, None);
+                devices.device_context.OMSetRenderTargets(0, None, None);
                 devices.device_context.ClearState();
                 devices.device_context.Flush();
                 report_live_objects(&devices.device)
@@ -458,7 +457,7 @@ impl DirectXRenderer {
         unsafe {
             devices
                 .device_context
-                .OMSetRenderTargets(Some(slice::from_ref(&resources.render_target_view)), None);
+                .OMSetRenderTargets(1, Some(&resources.render_target_view), None);
         }
         self.devices = Some(devices);
         self.resources = Some(resources);
@@ -590,17 +589,17 @@ impl DirectXRenderer {
         if let Some(rtv) = &retained.rtv {
             unsafe {
                 if retained.damage == Damage::Full {
-                    ctx.ClearRenderTargetView(rtv, &clear_color);
+                    ctx.ClearRenderTargetView(rtv, clear_color.as_ptr());
                 }
-                ctx.OMSetRenderTargets(Some(slice::from_ref(&retained.rtv)), None);
+                ctx.OMSetRenderTargets(1, Some(&retained.rtv), None);
             }
             self.active_render_target = retained.rtv.clone();
         } else if use_offscreen {
             unsafe {
                 if let Some(rtv) = scene_rtv.as_ref() {
-                    ctx.ClearRenderTargetView(rtv, &clear_color);
+                    ctx.ClearRenderTargetView(rtv, clear_color.as_ptr());
                 }
-                ctx.OMSetRenderTargets(Some(slice::from_ref(&scene_rtv)), None);
+                ctx.OMSetRenderTargets(1, Some(&scene_rtv), None);
             }
             self.active_render_target = scene_rtv;
         } else {
@@ -708,7 +707,7 @@ impl DirectXRenderer {
                     })();
                     // Restore the current target for subsequent batches.
                     unsafe {
-                        ctx.OMSetRenderTargets(Some(slice::from_ref(current_rtv)), None);
+                        ctx.OMSetRenderTargets(1, Some(current_rtv), None);
                     }
 
                     result
@@ -725,10 +724,10 @@ impl DirectXRenderer {
                     self.active_render_target = current_rtv.clone();
                     unsafe {
                         if let Some(rtv) = current_rtv.as_ref() {
-                            ctx.ClearRenderTargetView(rtv, &[0.0; 4]);
+                            ctx.ClearRenderTargetView(rtv, [0.0; 4].as_ptr());
                         }
 
-                        ctx.OMSetRenderTargets(Some(slice::from_ref(current_rtv)), None);
+                        ctx.OMSetRenderTargets(1, Some(current_rtv), None);
                     }
 
                     Ok(())
@@ -753,7 +752,7 @@ impl DirectXRenderer {
                     );
                     self.active_render_target = parent_rtv.clone();
                     unsafe {
-                        ctx.OMSetRenderTargets(Some(slice::from_ref(parent_rtv)), None);
+                        ctx.OMSetRenderTargets(1, Some(parent_rtv), None);
                     }
 
                     result
@@ -889,7 +888,7 @@ impl DirectXRenderer {
 
         // Clear the render target before resizing
         let devices = self.devices.as_ref().context("devices missing")?;
-        unsafe { devices.device_context.OMSetRenderTargets(None, None) };
+        unsafe { devices.device_context.OMSetRenderTargets(0, None, None) };
         let resources = self.resources.as_mut().context("resources missing")?;
         resources.render_target.take();
         resources.render_target_view.take();
@@ -911,7 +910,7 @@ impl DirectXRenderer {
         unsafe {
             devices
                 .device_context
-                .OMSetRenderTargets(Some(slice::from_ref(&resources.render_target_view)), None);
+                .OMSetRenderTargets(1, Some(&resources.render_target_view), None);
         }
 
         Ok(())
@@ -1054,12 +1053,12 @@ impl DirectXRenderer {
         unsafe {
             devices.device_context.ClearRenderTargetView(
                 path.msaa_view.as_ref().context("path MSAA view missing")?,
-                &[0.0; 4],
+                [0.0; 4].as_ptr(),
             );
             // Set intermediate MSAA texture as render target
             devices
                 .device_context
-                .OMSetRenderTargets(Some(slice::from_ref(&path.msaa_view)), None);
+                .OMSetRenderTargets(1, Some(&path.msaa_view), None);
         }
 
         self.pipelines.path_rasterization_pipeline.update_buffer(
@@ -1091,7 +1090,7 @@ impl DirectXRenderer {
             };
             devices
                 .device_context
-                .OMSetRenderTargets(Some(slice::from_ref(restore_target)), None);
+                .OMSetRenderTargets(1, Some(restore_target), None);
         }
 
         Ok(())
@@ -1206,7 +1205,6 @@ impl DirectXRenderer {
         let ctx = &devices.device_context;
         let cbuffers = self.globals.cbuffers();
         let surface_cb = [Some(self.pipelines.surfaces.params_buffer.clone())];
-        let sampler = [self.globals.sampler.clone()];
 
         for surface in surfaces {
             let gpui::SurfaceSource::WindowsCapture(frame) = &surface.source else {
@@ -1253,18 +1251,28 @@ impl DirectXRenderer {
             update_buffer(ctx, &self.pipelines.surfaces.params_buffer, &[uniforms])?;
 
             unsafe {
-                ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY(
-                    D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
-                ));
-                ctx.RSSetViewports(Some(slice::from_ref(&resources.viewport)));
-                ctx.VSSetShader(&self.pipelines.surfaces.vertex, None);
-                ctx.PSSetShader(&self.pipelines.surfaces.fragment, None);
-                ctx.VSSetConstantBuffers(0, Some(&cbuffers));
-                ctx.PSSetConstantBuffers(0, Some(&cbuffers));
-                ctx.VSSetConstantBuffers(DATA_REGISTER, Some(&surface_cb));
-                ctx.PSSetConstantBuffers(DATA_REGISTER, Some(&surface_cb));
-                ctx.PSSetShaderResources(PRIMARY_TEXTURE_REGISTER, Some(&texture_srvs));
-                ctx.PSSetSamplers(SURFACE_SAMPLER_REGISTER, Some(&sampler));
+                ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                ctx.RSSetViewports(1, Some(&resources.viewport));
+                ctx.VSSetShader(&self.pipelines.surfaces.vertex, None, 0);
+                ctx.PSSetShader(&self.pipelines.surfaces.fragment, None, 0);
+                ctx.VSSetConstantBuffers(0, cbuffers.len() as u32, Some(cbuffers.as_ptr()));
+                ctx.PSSetConstantBuffers(0, cbuffers.len() as u32, Some(cbuffers.as_ptr()));
+                ctx.VSSetConstantBuffers(
+                    DATA_REGISTER,
+                    surface_cb.len() as u32,
+                    Some(surface_cb.as_ptr()),
+                );
+                ctx.PSSetConstantBuffers(
+                    DATA_REGISTER,
+                    surface_cb.len() as u32,
+                    Some(surface_cb.as_ptr()),
+                );
+                ctx.PSSetShaderResources(
+                    PRIMARY_TEXTURE_REGISTER,
+                    texture_srvs.len() as u32,
+                    Some(texture_srvs.as_ptr()),
+                );
+                ctx.PSSetSamplers(SURFACE_SAMPLER_REGISTER, 1, Some(&self.globals.sampler));
                 ctx.OMSetBlendState(&self.pipelines.surfaces.blend, None, 0xFFFFFFFF);
                 ctx.DrawInstanced(4, 1, 0, 0);
             }
@@ -1296,33 +1304,44 @@ impl DirectXRenderer {
         let blur_params = [Some(self.pipelines.blur_params_buffer.clone())];
         unsafe {
             // Unbind any SRV at the blur slot; the target must not be bound as input.
-            ctx.PSSetShaderResources(PRIMARY_TEXTURE_REGISTER, Some(&null_srv));
+            ctx.PSSetShaderResources(
+                PRIMARY_TEXTURE_REGISTER,
+                null_srv.len() as u32,
+                Some(null_srv.as_ptr()),
+            );
             if clear {
                 ctx.ClearRenderTargetView(
                     target_rtv.as_ref().context("blur target view missing")?,
-                    &[0.0; 4],
+                    [0.0; 4].as_ptr(),
                 );
             }
-            ctx.OMSetRenderTargets(Some(slice::from_ref(target_rtv)), None);
-            ctx.RSSetViewports(Some(slice::from_ref(viewport)));
-            ctx.IASetPrimitiveTopology(crate::bindings::Windows::Win32::D3D11_PRIMITIVE_TOPOLOGY(
-                topology as _,
-            ));
-            ctx.VSSetShader(vertex, None);
-            ctx.PSSetShader(fragment, None);
-            ctx.VSSetConstantBuffers(0, Some(&cbuffers));
-            ctx.PSSetConstantBuffers(0, Some(&cbuffers));
-            ctx.VSSetConstantBuffers(DATA_REGISTER, Some(&blur_params));
-            ctx.PSSetConstantBuffers(DATA_REGISTER, Some(&blur_params));
-            ctx.PSSetSamplers(
-                PRIMARY_SAMPLER_REGISTER,
-                Some(slice::from_ref(&self.globals.sampler)),
+            ctx.OMSetRenderTargets(1, Some(target_rtv), None);
+            ctx.RSSetViewports(1, Some(viewport));
+            ctx.IASetPrimitiveTopology(topology as _);
+            ctx.VSSetShader(vertex, None, 0);
+            ctx.PSSetShader(fragment, None, 0);
+            ctx.VSSetConstantBuffers(0, cbuffers.len() as u32, Some(cbuffers.as_ptr()));
+            ctx.PSSetConstantBuffers(0, cbuffers.len() as u32, Some(cbuffers.as_ptr()));
+            ctx.VSSetConstantBuffers(
+                DATA_REGISTER,
+                blur_params.len() as u32,
+                Some(blur_params.as_ptr()),
             );
-            ctx.PSSetShaderResources(PRIMARY_TEXTURE_REGISTER, Some(slice::from_ref(source_srv)));
+            ctx.PSSetConstantBuffers(
+                DATA_REGISTER,
+                blur_params.len() as u32,
+                Some(blur_params.as_ptr()),
+            );
+            ctx.PSSetSamplers(PRIMARY_SAMPLER_REGISTER, 1, Some(&self.globals.sampler));
+            ctx.PSSetShaderResources(PRIMARY_TEXTURE_REGISTER, 1, Some(source_srv));
             ctx.OMSetBlendState(blend, None, 0xFFFFFFFF);
             ctx.DrawInstanced(vertex_count, 1, 0, 0);
             // Unbind the source so the target can be rebound as a render target next.
-            ctx.PSSetShaderResources(PRIMARY_TEXTURE_REGISTER, Some(&null_srv));
+            ctx.PSSetShaderResources(
+                PRIMARY_TEXTURE_REGISTER,
+                null_srv.len() as u32,
+                Some(null_srv.as_ptr()),
+            );
         }
         Ok(())
     }
@@ -1485,7 +1504,7 @@ impl DirectXRenderer {
         unsafe {
             ctx.ClearRenderTargetView(
                 target.as_ref().context("backdrop snapshot missing")?,
-                &[0.0; 4],
+                [0.0; 4].as_ptr(),
             );
         }
 
@@ -1566,7 +1585,7 @@ impl DirectXRenderer {
     pub(crate) fn get_font_info() -> &'static FontInfo {
         static CACHED_FONT_INFO: OnceLock<FontInfo> = OnceLock::new();
         CACHED_FONT_INFO.get_or_init(|| unsafe {
-            let factory: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            let factory = crate::direct_write::create_dwrite_factory().unwrap();
             let render_params: IDWriteRenderingParams1 =
                 factory.CreateRenderingParams().unwrap().cast().unwrap();
             FontInfo {
@@ -2120,39 +2139,51 @@ impl<T> PipelineState<T> {
             }
         };
         let draw_constants = [Some(frame.globals.draw_constants_buffer.clone())];
+        let cbuffers = frame.globals.cbuffers();
         unsafe {
-            ctx.VSSetShaderResources(DATA_REGISTER, Some(slice::from_ref(&self.view)));
-            ctx.PSSetShaderResources(DATA_REGISTER, Some(slice::from_ref(&self.view)));
-            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY(topology as _));
-            ctx.RSSetViewports(Some(slice::from_ref(frame.viewport)));
+            ctx.VSSetShaderResources(DATA_REGISTER, 1, Some(&self.view));
+            ctx.PSSetShaderResources(DATA_REGISTER, 1, Some(&self.view));
+            ctx.IASetPrimitiveTopology(topology as _);
+            ctx.RSSetViewports(1, Some(frame.viewport));
             ctx.VSSetShader(
                 variant
                     .map(|variant| &variant.vertex)
                     .unwrap_or(&self.vertex),
                 None,
+                0,
             );
             ctx.PSSetShader(
                 variant
                     .map(|variant| &variant.fragment)
                     .unwrap_or(&self.fragment),
                 None,
+                0,
             );
-            ctx.VSSetConstantBuffers(0, Some(&frame.globals.cbuffers()));
-            ctx.PSSetConstantBuffers(0, Some(&frame.globals.cbuffers()));
-            ctx.VSSetConstantBuffers(self.draw_constants.register, Some(&draw_constants));
+            ctx.VSSetConstantBuffers(0, cbuffers.len() as u32, Some(cbuffers.as_ptr()));
+            ctx.PSSetConstantBuffers(0, cbuffers.len() as u32, Some(cbuffers.as_ptr()));
+            ctx.VSSetConstantBuffers(
+                self.draw_constants.register,
+                draw_constants.len() as u32,
+                Some(draw_constants.as_ptr()),
+            );
             ctx.OMSetBlendState(
                 blend_override.unwrap_or(&self.blend_state),
                 None,
                 0xFFFFFFFF,
             );
             if let Some(texture) = texture {
-                ctx.PSSetSamplers(
-                    PRIMARY_SAMPLER_REGISTER,
-                    Some(slice::from_ref(&frame.globals.sampler)),
-                );
+                ctx.PSSetSamplers(PRIMARY_SAMPLER_REGISTER, 1, Some(&frame.globals.sampler));
                 // The vertex stage reads the atlas dimensions for tile coordinates.
-                ctx.VSSetShaderResources(PRIMARY_TEXTURE_REGISTER, Some(texture));
-                ctx.PSSetShaderResources(PRIMARY_TEXTURE_REGISTER, Some(texture));
+                ctx.VSSetShaderResources(
+                    PRIMARY_TEXTURE_REGISTER,
+                    texture.len() as u32,
+                    Some(texture.as_ptr()),
+                );
+                ctx.PSSetShaderResources(
+                    PRIMARY_TEXTURE_REGISTER,
+                    texture.len() as u32,
+                    Some(texture.as_ptr()),
+                );
             }
             // `StartInstanceLocation` stays zero: the shader adds the base itself.
             ctx.DrawInstanced(vertex_count, instances.count(), 0, 0);
@@ -2171,7 +2202,9 @@ impl Drop for DirectXRenderer {
 
 #[inline]
 fn get_comp_device(dxgi_device: &IDXGIDevice) -> Result<IDCompositionDevice> {
-    Ok(unsafe { DCompositionCreateDevice(dxgi_device)? })
+    Ok(unsafe {
+        crate::create_interface(|iid, out| DCompositionCreateDevice(dxgi_device, iid, out))?
+    })
 }
 
 fn create_swap_chain_for_composition(
@@ -2189,9 +2222,7 @@ fn create_swap_chain_for_composition(
             Count: 1,
             Quality: 0,
         },
-        BufferUsage: crate::bindings::Windows::Win32::DXGI_USAGE(
-            DXGI_USAGE_RENDER_TARGET_OUTPUT as _,
-        ),
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT as _,
         BufferCount: BUFFER_COUNT as u32,
         // Composition SwapChains only support the DXGI_SCALING_STRETCH Scaling.
         Scaling: DXGI_SCALING_STRETCH,
@@ -2220,9 +2251,7 @@ fn create_swap_chain(
             Count: 1,
             Quality: 0,
         },
-        BufferUsage: crate::bindings::Windows::Win32::DXGI_USAGE(
-            DXGI_USAGE_RENDER_TARGET_OUTPUT as _,
-        ),
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT as _,
         BufferCount: BUFFER_COUNT as u32,
         Scaling: DXGI_SCALING_NONE,
         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
@@ -2401,7 +2430,7 @@ fn set_viewport(device_context: &ID3D11DeviceContext, width: f32, height: f32) -
         MinDepth: 0.0,
         MaxDepth: 1.0,
     }];
-    unsafe { device_context.RSSetViewports(Some(&viewport)) };
+    unsafe { device_context.RSSetViewports(viewport.len() as u32, Some(viewport.as_ptr())) };
     viewport[0]
 }
 
@@ -2435,7 +2464,7 @@ fn set_scissor(context: &ID3D11DeviceContext, rect: ScissorRectangle) {
         right: (rect.x + rect.width) as i32,
         bottom: (rect.y + rect.height) as i32,
     };
-    unsafe { context.RSSetScissorRects(Some(&[native])) };
+    unsafe { context.RSSetScissorRects(1, Some(&native)) };
 }
 
 // https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ns-d3d11-d3d11_blend_desc
@@ -2538,7 +2567,7 @@ pub(crate) fn create_vertex_shader(
     unsafe {
         let mut shader = None;
         device
-            .CreateVertexShader(bytes, None, Some(&mut shader))
+            .CreateVertexShader(bytes.as_ptr().cast(), bytes.len(), None, Some(&mut shader))
             .ok()?;
         Ok(shader.unwrap())
     }
@@ -2552,7 +2581,7 @@ pub(crate) fn create_fragment_shader(
     unsafe {
         let mut shader = None;
         device
-            .CreatePixelShader(bytes, None, Some(&mut shader))
+            .CreatePixelShader(bytes.as_ptr().cast(), bytes.len(), None, Some(&mut shader))
             .ok()?;
         Ok(shader.unwrap())
     }
@@ -2603,7 +2632,7 @@ fn create_buffer_view(
     unsafe { buffer.GetDesc(&mut buffer_desc) };
     let desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R32_TYPELESS,
-        ViewDimension: D3D11_SRV_DIMENSION(D3D11_SRV_DIMENSION_BUFFEREX),
+        ViewDimension: D3D11_SRV_DIMENSION_BUFFEREX,
         Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
             BufferEx: D3D11_BUFFEREX_SRV {
                 FirstElement: 0,
@@ -2763,8 +2792,7 @@ pub(crate) mod shader_resources {
 
 fn with_dll_library<R>(dll_name: PCSTR, f: impl FnOnce(HMODULE) -> Result<R>) -> Result<R> {
     let library = unsafe {
-        LoadLibraryA(dll_name)
-            .ok()
+        crate::non_null_handle(LoadLibraryA(dll_name))
             .with_context(|| format!("Loading DLL: {}", dll_name.display()))?
     };
     let result = f(library);
@@ -2853,7 +2881,10 @@ mod dxgi {
     use windows_core::Interface;
 
     pub(super) fn get_driver_version(adapter: &IDXGIAdapter1) -> anyhow::Result<String> {
-        let number = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID as _) }?;
+        let version = crate::com_output(|out| unsafe {
+            adapter.CheckInterfaceSupport(&IDXGIDevice::IID, out)
+        })?;
+        let number = unsafe { version.QuadPart } as u64;
         Ok(format!(
             "{}.{}.{}.{}",
             number >> 48,
@@ -2893,7 +2924,7 @@ mod tests {
 
     impl HiddenWindow {
         fn new() -> Result<Self> {
-            let hwnd = unsafe {
+            let hwnd = crate::non_null_handle(unsafe {
                 CreateWindowExW(
                     0,
                     w!("STATIC"),
@@ -2908,8 +2939,7 @@ mod tests {
                     None,
                     None,
                 )
-            }
-            .ok()?;
+            })?;
             Ok(Self(hwnd))
         }
     }

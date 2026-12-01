@@ -90,49 +90,54 @@ struct FileDataObject {
     clipboard: bool,
 }
 
-/// Forwards an inner result unchanged. `HRESULT::ok` would collapse success
-/// codes such as `S_FALSE` or `DATA_S_SAMEFORMATETC` into `S_OK`.
-fn forward(result: HRESULT) -> Result<()> {
-    if result == S_OK {
-        Ok(())
-    } else {
-        Err(Error::from_hresult(result))
+impl FileDataObject {
+    fn forward(&self, call: impl FnOnce(IDataObject) -> HRESULT) -> HRESULT {
+        match self.inner.resolve() {
+            Ok(inner) => call(inner),
+            Err(error) => error.code(),
+        }
     }
 }
 
 #[allow(non_snake_case)]
 impl IDataObject_Impl for FileDataObject_Impl {
-    fn GetData(&self, f: *const FORMATETC) -> Result<STGMEDIUM> {
-        unsafe { self.inner.resolve()?.GetData(f) }
+    fn GetData(&self, f: *const FORMATETC, medium: *mut STGMEDIUM) -> HRESULT {
+        self.forward(|inner| unsafe { inner.GetData(f, medium) })
     }
-    fn GetDataHere(&self, f: *const FORMATETC, m: *mut STGMEDIUM) -> Result<()> {
-        forward(unsafe { self.inner.resolve()?.GetDataHere(f, m) })
+    fn GetDataHere(&self, f: *const FORMATETC, medium: *mut STGMEDIUM) -> HRESULT {
+        self.forward(|inner| unsafe { inner.GetDataHere(f, medium) })
     }
-    fn QueryGetData(&self, f: *const FORMATETC) -> Result<()> {
-        forward(unsafe { self.inner.resolve()?.QueryGetData(f) })
+    fn QueryGetData(&self, f: *mut FORMATETC) -> HRESULT {
+        self.forward(|inner| unsafe { inner.QueryGetData(Some(f)) })
     }
-    fn GetCanonicalFormatEtc(&self, f: *const FORMATETC, out: *mut FORMATETC) -> Result<()> {
-        forward(unsafe { self.inner.resolve()?.GetCanonicalFormatEtc(f, out) })
+    fn GetCanonicalFormatEtc(&self, f: *mut FORMATETC, out: *mut FORMATETC) -> HRESULT {
+        self.forward(|inner| unsafe { inner.GetCanonicalFormatEtc(Some(f), out) })
     }
     fn EnumFormatEtc(&self, direction: u32) -> Result<IEnumFORMATETC> {
         unsafe { self.inner.resolve()?.EnumFormatEtc(direction) }
     }
-    fn DAdvise(&self, f: *const FORMATETC, flags: u32, sink: Ref<IAdviseSink>) -> Result<u32> {
-        unsafe { self.inner.resolve()?.DAdvise(f, flags, sink.as_ref()) }
+    fn DAdvise(
+        &self,
+        f: *mut FORMATETC,
+        flags: u32,
+        sink: Ref<IAdviseSink>,
+        connection: *mut u32,
+    ) -> HRESULT {
+        self.forward(|inner| unsafe { inner.DAdvise(f, flags, sink.as_ref(), connection) })
     }
-    fn DUnadvise(&self, connection: u32) -> Result<()> {
-        forward(unsafe { self.inner.resolve()?.DUnadvise(connection) })
+    fn DUnadvise(&self, connection: u32) -> HRESULT {
+        self.forward(|inner| unsafe { inner.DUnadvise(connection) })
     }
     fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
         unsafe { self.inner.resolve()?.EnumDAdvise() }
     }
-    fn SetData(&self, f: *const FORMATETC, medium: *const STGMEDIUM, release: BOOL) -> Result<()> {
+    fn SetData(&self, f: *const FORMATETC, medium: *const STGMEDIUM, release: BOOL) -> HRESULT {
         if f.is_null() || medium.is_null() {
-            return Err(E_INVALIDARG.into());
+            return E_INVALIDARG;
         }
         // The caller owns valid FORMATETC/STGMEDIUM arguments for this COM call.
         // Read before forwarding: the underlying object may consume the medium.
-        let format = unsafe { (*f).cfFormat.0 };
+        let format = unsafe { (*f).cfFormat };
         let recycle_bin = unsafe {
             if format == *TARGET_CLSID
                 && (*medium).tymed == TYMED_HGLOBAL as u32
@@ -166,8 +171,9 @@ impl IDataObject_Impl for FileDataObject_Impl {
                 None
             }
         };
-        unsafe {
-            forward(self.inner.resolve()?.SetData(f, medium, release.as_bool()))?;
+        let status = self.forward(|inner| unsafe { inner.SetData(f, medium, release.as_bool()) });
+        if status != S_OK {
+            return status;
         }
         if let Some(value) = value {
             let mut state = self.result.lock();
@@ -203,7 +209,7 @@ impl IDataObject_Impl for FileDataObject_Impl {
                 .report();
             }
         }
-        Ok(())
+        S_OK
     }
 }
 
@@ -219,14 +225,18 @@ impl FileDataObject {
 
 #[allow(non_snake_case)]
 impl IDataObjectAsyncCapability_Impl for FileDataObject_Impl {
-    fn SetAsyncMode(&self, enabled: BOOL) -> Result<()> {
+    fn SetAsyncMode(&self, enabled: BOOL) -> HRESULT {
         self.result.lock().async_mode = enabled.as_bool();
-        Ok(())
+        S_OK
     }
-    fn GetAsyncMode(&self) -> Result<BOOL> {
-        Ok(self.result.lock().async_mode.into())
+    fn GetAsyncMode(&self, enabled: *mut BOOL) -> HRESULT {
+        if enabled.is_null() {
+            return E_POINTER;
+        }
+        unsafe { enabled.write(self.result.lock().async_mode.into()) };
+        S_OK
     }
-    fn StartOperation(&self, _: Ref<IBindCtx>) -> Result<()> {
+    fn StartOperation(&self, _: Ref<IBindCtx>) -> HRESULT {
         let mut state = self.result.lock();
         if !state.in_operation {
             if self.clipboard {
@@ -235,12 +245,16 @@ impl IDataObjectAsyncCapability_Impl for FileDataObject_Impl {
             state.in_operation = true;
             self.files.set_active(true);
         }
-        Ok(())
+        S_OK
     }
-    fn InOperation(&self) -> Result<BOOL> {
-        Ok(self.result.lock().in_operation.into())
+    fn InOperation(&self, enabled: *mut BOOL) -> HRESULT {
+        if enabled.is_null() {
+            return E_POINTER;
+        }
+        unsafe { enabled.write(self.result.lock().in_operation.into()) };
+        S_OK
     }
-    fn EndOperation(&self, result: HRESULT, _: Ref<IBindCtx>, effects: u32) -> Result<()> {
+    fn EndOperation(&self, result: HRESULT, _: Ref<IBindCtx>, effects: u32) -> HRESULT {
         let mut state = self.result.lock();
         self.end_operation(&mut state);
         if !state.reported {
@@ -262,7 +276,7 @@ impl IDataObjectAsyncCapability_Impl for FileDataObject_Impl {
             }
             .report();
         }
-        Ok(())
+        S_OK
     }
 }
 
@@ -280,7 +294,7 @@ impl Drop for FileDataObject {
 fn set_bytes(object: &IDataObject, format: u16, bytes: &[u8]) -> Result<()> {
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE as u32, bytes.len());
-        if memory.is_invalid() {
+        if memory.is_null() {
             return Err(Error::from_thread());
         }
         let ptr = GlobalLock(memory);
@@ -291,7 +305,7 @@ fn set_bytes(object: &IDataObject, format: u16, bytes: &[u8]) -> Result<()> {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), bytes.len());
         let _ = GlobalUnlock(memory);
         let format = FORMATETC {
-            cfFormat: CLIPFORMAT(format),
+            cfFormat: format,
             ptd: std::ptr::null_mut(),
             dwAspect: DVASPECT_CONTENT as u32,
             lindex: -1,
@@ -331,7 +345,7 @@ fn data_object(
                 PCWSTR(native.as_ptr()),
                 None::<&IBindCtx>,
                 &mut pidl,
-                SFGAOF(0),
+                0,
                 None,
             )
             .ok()?;
@@ -340,7 +354,8 @@ fn data_object(
     }
     let items = unsafe {
         SHCreateShellItemArrayFromIDLists(
-            &lists.0.iter().map(|p| p.cast_const()).collect::<Vec<_>>(),
+            lists.0.len().try_into().map_err(|_| E_INVALIDARG)?,
+            lists.0.as_ptr().cast(),
         )?
     };
     let inner: IDataObject = unsafe { items.BindToHandler(None::<&IBindCtx>, &BHID_DataObject)? };
@@ -416,7 +431,17 @@ pub(crate) fn drag_files(window: HWND, files: FileTransfer) -> Option<FileTransf
         return Some(FileTransferCompletion::cancelled(files));
     };
     let allowed = EFFECT_COPY | effect_of(files.operation);
-    let effect = unsafe { SHDoDragDrop(Some(window), &object, None::<&IDropSource>, allowed) }.ok();
+    let mut effect = 0;
+    let status = unsafe {
+        SHDoDragDrop(
+            Some(window),
+            &object,
+            None::<&IDropSource>,
+            allowed,
+            &mut effect,
+        )
+    };
+    let effect = (status.is_ok() && status != DRAGDROP_S_CANCEL).then_some(effect);
     let mut state = result.lock();
     state.drag_effect = effect;
     if state.in_operation || state.reported {
@@ -482,9 +507,9 @@ pub(crate) fn capture_drop(
             .cast::<IDataObjectAsyncCapability>()
             .ok()
             .filter(|capability| unsafe {
-                capability
-                    .GetAsyncMode()
-                    .is_ok_and(|enabled| enabled.as_bool())
+                let mut enabled = BOOL::default();
+                capability.GetAsyncMode(&mut enabled).is_ok()
+                    && enabled.as_bool()
                     && capability.StartOperation(None::<&IBindCtx>).is_ok()
             });
     gpui::FileDropTransfer {
@@ -523,7 +548,7 @@ mod tests {
 
     impl Apartment {
         fn new() -> Self {
-            unsafe { OleInitialize(std::ptr::null()).ok().unwrap() };
+            unsafe { OleInitialize(std::ptr::null_mut()).ok().unwrap() };
             Self
         }
     }
@@ -597,11 +622,79 @@ mod tests {
         }
     }
 
+    #[implement(IDataObject)]
+    struct StatusDataObject;
+
+    #[allow(non_snake_case)]
+    impl IDataObject_Impl for StatusDataObject_Impl {
+        fn GetData(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> HRESULT {
+            E_NOTIMPL
+        }
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> HRESULT {
+            E_NOTIMPL
+        }
+        fn QueryGetData(&self, _: *mut FORMATETC) -> HRESULT {
+            S_FALSE
+        }
+        fn GetCanonicalFormatEtc(&self, _: *mut FORMATETC, out: *mut FORMATETC) -> HRESULT {
+            if out.is_null() {
+                return E_POINTER;
+            }
+            unsafe { out.write(FORMATETC::default()) };
+            DATA_S_SAMEFORMATETC
+        }
+        fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> HRESULT {
+            E_NOTIMPL
+        }
+        fn EnumFormatEtc(&self, _: u32) -> Result<IEnumFORMATETC> {
+            Err(E_NOTIMPL.into())
+        }
+        fn DAdvise(&self, _: *mut FORMATETC, _: u32, _: Ref<IAdviseSink>, _: *mut u32) -> HRESULT {
+            E_NOTIMPL
+        }
+        fn DUnadvise(&self, _: u32) -> HRESULT {
+            E_NOTIMPL
+        }
+        fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    #[test]
+    fn data_object_forwards_exact_success_and_failure_codes() {
+        let _apartment = Apartment::new();
+        let inner: IDataObject = StatusDataObject.into();
+        let object: IDataObject = FileDataObject {
+            inner: AgileReference::new(&inner).unwrap(),
+            files: files(std::env::current_exe().unwrap(), 0),
+            result: Arc::new(Mutex::new(TransferResult {
+                reported: true,
+                ..Default::default()
+            })),
+            clipboard: false,
+        }
+        .into();
+        let mut format = FORMATETC::default();
+        let mut output = FORMATETC::default();
+        unsafe {
+            assert_eq!(object.QueryGetData(Some(&mut format)), S_FALSE);
+            assert_eq!(
+                object.GetCanonicalFormatEtc(Some(&mut format), &mut output),
+                DATA_S_SAMEFORMATETC
+            );
+            assert_eq!(object.DUnadvise(1), E_NOTIMPL);
+            let capability = object.cast::<IDataObjectAsyncCapability>().unwrap();
+            assert_eq!(capability.GetAsyncMode(std::ptr::null_mut()), E_POINTER);
+            assert_eq!(capability.InOperation(std::ptr::null_mut()), E_POINTER);
+        }
+    }
+
     #[test]
     fn data_object_serves_shell_formats_across_apartments() {
         let _apartment = Apartment::new();
         let (object, _) = data_object(files(std::env::current_exe().unwrap(), 0), false).unwrap();
         let reference = AgileReference::new(&object).unwrap();
+        drop(object);
         let worker = std::thread::spawn(move || {
             unsafe {
                 CoInitializeEx(None, COINIT_MULTITHREADED as u32)
@@ -610,14 +703,27 @@ mod tests {
             };
             let _apartment = gpui_util::defer(|| unsafe { CoUninitialize() });
             let object = reference.resolve().unwrap();
-            let format = FORMATETC {
-                cfFormat: CLIPFORMAT(CF_HDROP as u16),
+            let mut format = FORMATETC {
+                cfFormat: CF_HDROP as u16,
                 dwAspect: DVASPECT_CONTENT as u32,
                 lindex: -1,
                 tymed: TYMED_HGLOBAL as u32,
                 ..Default::default()
             };
-            assert_eq!(unsafe { object.QueryGetData(&format) }, S_OK);
+            assert_eq!(unsafe { object.QueryGetData(Some(&mut format)) }, S_OK);
+            let mut medium = STGMEDIUM::default();
+            unsafe { object.GetData(&format, &mut medium).ok().unwrap() };
+            let mut paths = Vec::new();
+            {
+                let hdrop = unsafe { medium.Anonymous.hGlobal }.cast();
+                let _release = gpui_util::defer(|| unsafe { ReleaseStgMedium(&mut medium) });
+                crate::clipboard::with_file_names(hdrop, |name| paths.push(PathBuf::from(name)));
+            }
+            assert_eq!(paths.len(), 1);
+            assert_eq!(
+                std::fs::canonicalize(&paths[0]).unwrap(),
+                std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap()
+            );
             drop(object);
             drop(reference);
         });
@@ -721,7 +827,9 @@ mod tests {
                     .EndOperation(result, None::<&IBindCtx>, effect)
                     .ok()
                     .unwrap();
-                assert!(asynchronous.GetAsyncMode().unwrap().as_bool());
+                let mut enabled = BOOL::default();
+                asynchronous.GetAsyncMode(&mut enabled).ok().unwrap();
+                assert!(enabled.as_bool());
             }
             expect(operation, removed);
         }
