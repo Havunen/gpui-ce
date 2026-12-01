@@ -60,9 +60,11 @@ impl LinuxDispatcher {
 
                 let handle = event_loop.handle();
                 let timer_handle = event_loop.handle();
+                let signal = event_loop.get_signal();
                 handle
-                    .insert_source(timer_channel, move |e, _, _| {
-                        if let channel::Event::Msg(timer) = e {
+                    .insert_source(timer_channel, move |e, _, _| match e {
+                        channel::Event::Closed => signal.stop(),
+                        channel::Event::Msg(timer) => {
                             let mut runnable = Some(timer.runnable);
                             timer_handle
                                 .insert_source(
@@ -306,6 +308,29 @@ impl<T> calloop::EventSource for PriorityQueueCalloopReceiver<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_the_dispatcher_ends_its_timer_thread() {
+        let (main_sender, _main_receiver) = PriorityQueueCalloopReceiver::new();
+        let LinuxDispatcher {
+            _background_threads: mut background_threads,
+            ..
+        } = LinuxDispatcher::new(main_sender);
+        let timer_thread = background_threads
+            .pop()
+            .expect("the timer thread is spawned last");
+        assert_eq!(timer_thread.thread().name(), Some("Timer"));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !timer_thread.is_finished() && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            timer_thread.is_finished(),
+            "the timer thread outlived the dispatcher that owns its sender"
+        );
+        timer_thread.join().unwrap();
+    }
 
     #[test]
     fn calloop_works() {
