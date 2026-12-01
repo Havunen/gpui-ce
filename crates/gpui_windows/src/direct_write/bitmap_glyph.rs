@@ -160,12 +160,12 @@ fn decode_bitmap_glyph(
         return Err(DirectWriteRasterError::PngBufferTooLarge(bytes.len()));
     }
 
-    // The WIC memory stream is writable and borrows its buffer until the decoder is dropped.
-    let mut encoded = bytes.to_vec();
+    // WIC declares the stream buffer as BYTE*, but decoding only reads it. The stream
+    // borrows `bytes` until the decoder is dropped.
     let stream = unsafe { wic.CreateStream()? };
     unsafe {
         stream
-            .InitializeFromMemory(encoded.as_mut_ptr(), encoded.len() as u32)
+            .InitializeFromMemory(bytes.as_ptr().cast_mut(), bytes.len() as u32)
             .ok()?
     };
 

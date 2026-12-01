@@ -1059,11 +1059,13 @@ impl WindowsPlatformInner {
             return false;
         };
         let mut lock = all_windows.write();
-        let index = lock
+        // A window whose creation failed is destroyed without ever being registered.
+        if let Some(index) = lock
             .iter()
             .position(|handle| handle.as_raw() == target_window)
-            .unwrap();
-        lock.remove(index);
+        {
+            lock.remove(index);
+        }
 
         lock.is_empty()
     }
@@ -1642,6 +1644,18 @@ mod tests {
                 WindowsPlatform::new_with_renderer(headless, WindowsRendererOptions::default())?;
             assert!(platform.inner.state.directx_devices.get().is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn closing_a_window_that_was_never_registered_is_ignored() -> anyhow::Result<()> {
+        let platform = WindowsPlatform::new_with_renderer(true, WindowsRendererOptions::default())?;
+        // Window creation that fails after its HWND exists destroys the HWND unregistered.
+        assert!(
+            platform
+                .inner
+                .close_one_window(std::ptr::without_provenance_mut(1))
+        );
         Ok(())
     }
 

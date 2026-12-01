@@ -121,8 +121,8 @@ jobs:
               "--filter-platform", "x86_64-pc-windows-msvc",
           ]))
           packages = {p["id"]: p for p in metadata["packages"]}
-          family = {"windows-bindgen", "windows-collections", "windows-core", "windows-link",
-                    "windows-numerics", "windows-registry", "windows-version"}
+          family = {"windows-bindgen", "windows-core", "windows-link", "windows-numerics",
+                    "windows-registry", "windows-version"}
           resolved = {
               (p["name"], p["version"])
               for node in metadata["resolve"]["nodes"] if node["id"] in metadata["workspace_members"]
