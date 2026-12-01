@@ -2411,7 +2411,10 @@ impl PlatformTextSystem for ParleyTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         let blobs = fonts
             .into_iter()
-            .map(|bytes| Blob::from(bytes.into_owned()))
+            .map(|bytes| match bytes {
+                Cow::Borrowed(data) => Blob::new(Arc::new(data)),
+                Cow::Owned(data) => Blob::from(data),
+            })
             .collect::<Vec<_>>();
 
         {
@@ -2683,6 +2686,27 @@ mod tests {
             assert_eq!(resolved.blob.as_ref(), fixture.data, "{descriptor:?}");
             assert_eq!(resolved.index, 0, "{descriptor:?}");
         }
+    }
+
+    #[test]
+    fn registered_faces_retain_borrowed_and_owned_font_data() {
+        let system = ParleyTextSystem::new(TestTextSystem);
+        let borrowed = IBM_PLEX.data;
+        system
+            .add_fonts(vec![
+                Cow::Borrowed(borrowed),
+                Cow::Owned(LILEX.data.to_vec()),
+            ])
+            .unwrap();
+
+        let plex = system.font_id(&font(IBM_PLEX.family)).unwrap();
+        let lilex = system.font_id(&font(LILEX.family)).unwrap();
+        let faces = system.font_instances.read();
+        assert!(std::ptr::eq(
+            faces.get(plex).unwrap().data.as_ref(),
+            borrowed
+        ));
+        assert_eq!(faces.get(lilex).unwrap().data.as_ref(), LILEX.data);
     }
 
     #[test]

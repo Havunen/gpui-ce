@@ -44,6 +44,18 @@ fn bench_text_pipeline(criterion: &mut Criterion) {
         "office cafe\u{301} العربية אבג 日本語 ไทย 👩🏽‍💻 🇬🇧 one two three four".repeat(16);
 
     let mut group = criterion.benchmark_group("parley_text_pipeline");
+    group.bench_function("register_borrowed_font", |bencher| {
+        bencher.iter_batched_ref(
+            || ParleyTextSystem::new(TestTextSystem),
+            |system| {
+                system
+                    .add_fonts(vec![Cow::Borrowed(SOURCE_SERIF.data)])
+                    .unwrap()
+            },
+            BatchSize::PerIteration,
+        );
+    });
+
     for (name, text, font_size, wrap_width) in [
         ("layout_code_warm", code.as_str(), 14.0, None),
         (
