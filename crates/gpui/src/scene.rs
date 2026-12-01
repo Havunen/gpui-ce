@@ -79,6 +79,11 @@ pub struct Scene {
     is_finished: bool,
 }
 
+/// Sorts the sprites of one draw order by the texture their batches are split on.
+fn sprite_batch_key(order: DrawOrder, tile: &AtlasTile) -> (DrawOrder, u8, u32) {
+    (order, tile.texture_id.kind as u8, tile.texture_id.index)
+}
+
 #[expect(missing_docs)]
 impl Scene {
     pub fn clear(&mut self) {
@@ -255,11 +260,11 @@ impl Scene {
         self.paths.sort_by_key(|path| path.order);
         self.underlines.sort_by_key(|underline| underline.order);
         self.monochrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+            .sort_by_key(|sprite| sprite_batch_key(sprite.order, &sprite.tile));
         self.subpixel_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+            .sort_by_key(|sprite| sprite_batch_key(sprite.order, &sprite.tile));
         self.polychrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+            .sort_by_key(|sprite| sprite_batch_key(sprite.order, &sprite.tile));
         self.surfaces.sort_by_key(|surface| surface.order);
         self.surface_opacities.resize(self.surfaces.len(), 1.0);
         self.backdrop_filters.sort_by_key(|filter| filter.order);
@@ -1599,6 +1604,68 @@ mod tests {
                 ("polychrome", Some(0), 2..4, true),
                 ("polychrome", Some(1), 4..6, true),
                 ("polychrome", Some(1), 6..7, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn sprites_sharing_a_draw_order_batch_once_per_texture() {
+        let mut scene = Scene::default();
+        // Tiles are numbered per texture, so tile ids from two textures interleave.
+        for (ix, (texture, tile_id)) in [(0, 1), (1, 1), (0, 2), (1, 2)].into_iter().enumerate() {
+            let bounds = Bounds::new(point(sp(ix as f32 * 200.0), sp(0.0)), full_bounds().size);
+            let mut sprite = polychrome_sprite(texture);
+            sprite.bounds = bounds;
+            sprite.content_mask.bounds = bounds;
+            sprite.tile.tile_id = TileId(tile_id);
+            scene.insert_primitive(sprite);
+        }
+
+        let batch_signatures = batches(&mut scene)
+            .into_iter()
+            .map(|batch| match batch {
+                PrimitiveBatch::PolychromeSprites {
+                    texture_id, range, ..
+                } => (texture_id.index, range),
+                other => panic!("unexpected batch: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(batch_signatures, vec![(0, 0..2), (1, 2..4)]);
+    }
+
+    #[test]
+    fn glyph_sprites_sharing_a_draw_order_batch_once_per_texture_kind() {
+        let mut scene = Scene::default();
+        // Texture indices are numbered per kind, so two kinds share index 0.
+        for (ix, kind) in [
+            AtlasTextureKind::Monochrome,
+            AtlasTextureKind::Subpixel,
+            AtlasTextureKind::Monochrome,
+            AtlasTextureKind::Subpixel,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let bounds = Bounds::new(point(sp(ix as f32 * 200.0), sp(0.0)), full_bounds().size);
+            let mut sprite = test_monochrome_sprite(ix);
+            sprite.bounds = bounds;
+            sprite.content_mask.bounds = bounds;
+            sprite.tile.texture_id = AtlasTextureId { index: 0, kind };
+            scene.insert_primitive(sprite);
+        }
+
+        let batch_signatures = batches(&mut scene)
+            .into_iter()
+            .map(|batch| match batch {
+                PrimitiveBatch::MonochromeSprites { texture_id, range } => (texture_id.kind, range),
+                other => panic!("unexpected batch: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            batch_signatures,
+            vec![
+                (AtlasTextureKind::Monochrome, 0..2),
+                (AtlasTextureKind::Subpixel, 2..4)
             ]
         );
     }
