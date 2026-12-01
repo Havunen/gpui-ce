@@ -100,10 +100,31 @@ impl WgpuRenderer {
             .expect("GPU resources not available")
     }
 
+    /// The configuration a window renderer applies to `surface` for `config`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn surface_configuration(
+        adapter: &wgpu::Adapter,
+        device: &wgpu::Device,
+        surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
+    ) -> anyhow::Result<wgpu::SurfaceConfiguration> {
+        let target = RenderTarget::new(
+            adapter,
+            device,
+            Some(surface),
+            config.clone(),
+            adapter.get_info().backend,
+        )?;
+        Ok(target.configuration().clone())
+    }
+
+    /// `applied_configuration` is the configuration `surface` already has, if
+    /// any; the surface is configured again only when the target needs another.
     fn new_internal(
         gpu_context: Option<GpuContext>,
         context: &WgpuContext,
         surface: Option<wgpu::Surface<'static>>,
+        applied_configuration: Option<wgpu::SurfaceConfiguration>,
         config: WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
         extra_requirements: Option<WgpuDeviceRequirements>,
@@ -117,7 +138,9 @@ impl WgpuRenderer {
             config,
             adapter_info.backend,
         )?;
-        if let Some(surface) = surface.as_ref() {
+        if let Some(surface) = surface.as_ref()
+            && applied_configuration.as_ref() != Some(target.configuration())
+        {
             surface.configure(&context.device, target.configuration());
         }
 

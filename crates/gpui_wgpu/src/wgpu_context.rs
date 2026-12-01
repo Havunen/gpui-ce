@@ -1,4 +1,6 @@
 #[cfg(not(target_family = "wasm"))]
+use crate::{WgpuRenderer, WgpuSurfaceConfig};
+#[cfg(not(target_family = "wasm"))]
 use anyhow::Context as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_util::ResultExt;
@@ -202,6 +204,7 @@ pub(crate) struct CreatedDevice {
 struct SelectedAdapter {
     adapter: wgpu::Adapter,
     device: CreatedDevice,
+    surface_configuration: wgpu::SurfaceConfiguration,
 }
 
 pub struct WgpuContext {
@@ -518,13 +521,16 @@ impl WgpuContext {
     }
 
     #[cfg(not(target_family = "wasm"))]
+    /// Also returns the configuration that selection applied to `surface`, which
+    /// is the one a window renderer needs for `config`.
     pub(crate) fn new_with_adapter_policy(
         instance: NativeInstance,
         surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
         adapter_policy: SoftwareAdapterPolicy,
         extra_requirements: Option<&WgpuDeviceRequirements>,
-    ) -> anyhow::Result<Self> {
+    ) -> anyhow::Result<(Self, wgpu::SurfaceConfiguration)> {
         let device_id_filter = match std::env::var("ZED_DEVICE_ID") {
             Ok(val) => parse_pci_id(&val)
                 .context("Failed to parse device ID from `ZED_DEVICE_ID` environment variable")
@@ -544,12 +550,14 @@ impl WgpuContext {
             instance.backend,
             device_id_filter,
             surface,
+            config,
             compositor_gpu.as_ref(),
             adapter_policy,
             extra_requirements,
         ))?;
 
-        Self::from_created_device(instance.raw, selection.adapter, selection.device)
+        let context = Self::from_created_device(instance.raw, selection.adapter, selection.device)?;
+        Ok((context, selection.surface_configuration))
     }
 
     #[cfg(target_family = "wasm")]
@@ -752,6 +760,7 @@ impl WgpuContext {
         backend: NativeBackend,
         device_id_filter: Option<u32>,
         surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
         compositor_gpu: Option<&CompositorGpuHint>,
         adapter_policy: SoftwareAdapterPolicy,
         extra_requirements: Option<&WgpuDeviceRequirements>,
@@ -860,14 +869,20 @@ impl WgpuContext {
 
             log::info!("Testing adapter: {} ({:?})...", info.name, info.backend);
 
-            match Self::try_adapter_with_surface(&adapter, surface, extra_requirements).await {
-                Ok(device) => {
+            match Self::try_adapter_with_surface(&adapter, surface, config, extra_requirements)
+                .await
+            {
+                Ok((device, surface_configuration)) => {
                     log::info!(
                         "Adapter passed surface configuration test: {} ({:?})",
                         info.name,
                         info.backend
                     );
-                    return Ok(SelectedAdapter { adapter, device });
+                    return Ok(SelectedAdapter {
+                        adapter,
+                        device,
+                        surface_configuration,
+                    });
                 }
                 Err(e) => {
                     log::info!(
@@ -883,14 +898,16 @@ impl WgpuContext {
         anyhow::bail!("No GPU adapter found that can configure the display surface")
     }
 
-    /// Try to use an adapter with a surface by creating a device and testing configuration.
-    /// Returns the device and queue if successful, allowing them to be reused.
+    /// Try to use an adapter with a surface by creating a device and configuring the
+    /// surface as the renderer will, so the renderer need not configure it again.
+    /// Returns the device and the configuration applied.
     #[cfg(not(target_family = "wasm"))]
     async fn try_adapter_with_surface(
         adapter: &wgpu::Adapter,
         surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
         extra_requirements: Option<&WgpuDeviceRequirements>,
-    ) -> anyhow::Result<CreatedDevice> {
+    ) -> anyhow::Result<(CreatedDevice, wgpu::SurfaceConfiguration)> {
         let caps = surface.get_capabilities(adapter);
         if caps.formats.is_empty() {
             anyhow::bail!("no compatible surface formats");
@@ -900,30 +917,21 @@ impl WgpuContext {
         }
 
         let device = Self::create_device(adapter, extra_requirements).await?;
-        let test_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: caps.formats[0],
-            color_space: wgpu::SurfaceColorSpace::Auto,
-            width: 64,
-            height: 64,
-            present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-        };
+        let surface_configuration =
+            WgpuRenderer::surface_configuration(adapter, &device.device, surface, config)?;
 
         // This device has no uncaptured-error handler yet, and WGPU's default one
         // panics, so an out-of-memory swapchain must be caught here to try the
         // next adapter.
         let error = capture_errors(&device.device, || {
-            surface.configure(&device.device, &test_config)
+            surface.configure(&device.device, &surface_configuration)
         })
         .await;
         if let Some(e) = error {
             anyhow::bail!("surface configuration failed: {e}");
         }
 
-        Ok(device)
+        Ok((device, surface_configuration))
     }
 
     fn select_color_texture_format(adapter: &wgpu::Adapter) -> anyhow::Result<wgpu::TextureFormat> {
