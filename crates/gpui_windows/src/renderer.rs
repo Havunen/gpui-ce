@@ -271,7 +271,7 @@ fn dx12_supported() -> Result<bool> {
             unsafe {
                 adapter.GetDesc1(&mut desc).ok()?;
             }
-            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE as u32 != 0 {
+            if is_software_adapter(&desc) {
                 continue;
             }
             // DX12 can run at feature level 11_0; the API version and feature level are distinct.
@@ -294,6 +294,18 @@ fn dx12_supported() -> Result<bool> {
         let _ = FreeLibrary(module);
     }
     result
+}
+
+/// GPU-less Windows lists WARP a second time as an integrated adapter without the
+/// software flag. WGPU skips that copy, so it must not count as hardware here either.
+#[cfg(feature = "windows-wgpu")]
+fn is_software_adapter(desc: &crate::bindings::Windows::Win32::DXGI_ADAPTER_DESC1) -> bool {
+    use crate::bindings::Windows::Win32::DXGI_ADAPTER_FLAG_SOFTWARE;
+    const MICROSOFT_VENDOR_ID: u32 = 0x1414;
+    desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE as u32 != 0
+        || (desc.VendorId == MICROSOFT_VENDOR_ID
+            && String::from_utf16_lossy(&desc.Description)
+                .contains("Microsoft Basic Render Driver"))
 }
 
 /// A window's renderer. A DX12 window whose renderer fails at runtime switches to DX11
@@ -1512,6 +1524,41 @@ mod tests {
         let (context, _) = context(WindowsRendererPreference::Auto);
         dx12_supported().unwrap();
         assert!(context.0.gpu.borrow().is_none());
+    }
+
+    #[cfg(feature = "windows-wgpu")]
+    #[test]
+    fn support_probe_ignores_warp_listed_as_an_integrated_adapter() {
+        use crate::bindings::Windows::Win32::{DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE};
+        let adapter = |name: &str, vendor, flags| {
+            let mut desc = DXGI_ADAPTER_DESC1 {
+                VendorId: vendor,
+                Flags: flags,
+                ..Default::default()
+            };
+            for (slot, unit) in desc.Description.iter_mut().zip(name.encode_utf16()) {
+                *slot = unit;
+            }
+            desc
+        };
+        let warp = "Microsoft Basic Render Driver";
+        assert!(is_software_adapter(&adapter(
+            warp,
+            0x1414,
+            DXGI_ADAPTER_FLAG_SOFTWARE as u32
+        )));
+        assert!(is_software_adapter(&adapter(warp, 0x1414, 0)));
+        assert!(!is_software_adapter(&adapter(
+            "Intel(R) UHD Graphics",
+            0x8086,
+            0
+        )));
+        // Only WARP is excluded by name; other Microsoft adapters go through the device probe.
+        assert!(!is_software_adapter(&adapter(
+            "Microsoft Virtual Render Driver",
+            0x1414,
+            0
+        )));
     }
     #[test]
     fn unsupported_falls_back_once_and_shares_choice_across_windows() {
