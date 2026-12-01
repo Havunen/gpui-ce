@@ -42,6 +42,7 @@ parking_lot.workspace = true
 rand.workspace = true
 raw-window-handle.workspace = true
 smallvec.workspace = true
+slotmap.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 windows-collections.workspace = true

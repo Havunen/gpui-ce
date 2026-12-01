@@ -1,8 +1,15 @@
 //! Shell data object wrapper retaining transfer-result formats for the caller.
 use crate::bindings::Windows::Win32::*;
 use gpui::{FileTransfer, FileTransferCompletion, FileTransferOperation};
-use std::{cell::RefCell, os::windows::ffi::OsStrExt, path::Path, rc::Rc, sync::LazyLock};
-use windows_core::{BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement};
+use parking_lot::Mutex;
+use std::{
+    os::windows::ffi::OsStrExt,
+    path::Path,
+    sync::{Arc, LazyLock},
+};
+use windows_core::{
+    AgileReference, BOOL, Error, GUID, HRESULT, Interface, PCWSTR, Ref, Result, implement,
+};
 
 const EFFECT_COPY: u32 = DROPEFFECT_COPY as u32;
 const EFFECT_MOVE: u32 = DROPEFFECT_MOVE as u32;
@@ -74,12 +81,12 @@ impl TransferResult {
     }
 }
 
-// Both the shared result and the wrapped Shell object belong to the UI apartment.
+// Let OLE marshal the outer object to its STA. Resolve the inner Shell interface in the calling apartment.
 #[implement(IDataObject, IDataObjectAsyncCapability, Agile = false)]
 struct FileDataObject {
-    inner: IDataObject,
+    inner: AgileReference<IDataObject>,
     files: FileTransfer,
-    result: Rc<RefCell<TransferResult>>,
+    result: Arc<Mutex<TransferResult>>,
     clipboard: bool,
 }
 
@@ -96,28 +103,28 @@ fn forward(result: HRESULT) -> Result<()> {
 #[allow(non_snake_case)]
 impl IDataObject_Impl for FileDataObject_Impl {
     fn GetData(&self, f: *const FORMATETC) -> Result<STGMEDIUM> {
-        unsafe { self.inner.GetData(f) }
+        unsafe { self.inner.resolve()?.GetData(f) }
     }
     fn GetDataHere(&self, f: *const FORMATETC, m: *mut STGMEDIUM) -> Result<()> {
-        forward(unsafe { self.inner.GetDataHere(f, m) })
+        forward(unsafe { self.inner.resolve()?.GetDataHere(f, m) })
     }
     fn QueryGetData(&self, f: *const FORMATETC) -> Result<()> {
-        forward(unsafe { self.inner.QueryGetData(f) })
+        forward(unsafe { self.inner.resolve()?.QueryGetData(f) })
     }
     fn GetCanonicalFormatEtc(&self, f: *const FORMATETC, out: *mut FORMATETC) -> Result<()> {
-        forward(unsafe { self.inner.GetCanonicalFormatEtc(f, out) })
+        forward(unsafe { self.inner.resolve()?.GetCanonicalFormatEtc(f, out) })
     }
     fn EnumFormatEtc(&self, direction: u32) -> Result<IEnumFORMATETC> {
-        unsafe { self.inner.EnumFormatEtc(direction) }
+        unsafe { self.inner.resolve()?.EnumFormatEtc(direction) }
     }
     fn DAdvise(&self, f: *const FORMATETC, flags: u32, sink: Ref<IAdviseSink>) -> Result<u32> {
-        unsafe { self.inner.DAdvise(f, flags, sink.as_ref()) }
+        unsafe { self.inner.resolve()?.DAdvise(f, flags, sink.as_ref()) }
     }
     fn DUnadvise(&self, connection: u32) -> Result<()> {
-        forward(unsafe { self.inner.DUnadvise(connection) })
+        forward(unsafe { self.inner.resolve()?.DUnadvise(connection) })
     }
     fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
-        unsafe { self.inner.EnumDAdvise() }
+        unsafe { self.inner.resolve()?.EnumDAdvise() }
     }
     fn SetData(&self, f: *const FORMATETC, medium: *const STGMEDIUM, release: BOOL) -> Result<()> {
         if f.is_null() || medium.is_null() {
@@ -160,10 +167,10 @@ impl IDataObject_Impl for FileDataObject_Impl {
             }
         };
         unsafe {
-            forward(self.inner.SetData(f, medium, release.as_bool()))?;
+            forward(self.inner.resolve()?.SetData(f, medium, release.as_bool()))?;
         }
         if let Some(value) = value {
-            let mut state = self.result.borrow_mut();
+            let mut state = self.result.lock();
             if self.clipboard
                 && state.reported
                 && !state.in_operation
@@ -213,14 +220,14 @@ impl FileDataObject {
 #[allow(non_snake_case)]
 impl IDataObjectAsyncCapability_Impl for FileDataObject_Impl {
     fn SetAsyncMode(&self, enabled: BOOL) -> Result<()> {
-        self.result.borrow_mut().async_mode = enabled.as_bool();
+        self.result.lock().async_mode = enabled.as_bool();
         Ok(())
     }
     fn GetAsyncMode(&self) -> Result<BOOL> {
-        Ok(self.result.borrow().async_mode.into())
+        Ok(self.result.lock().async_mode.into())
     }
     fn StartOperation(&self, _: Ref<IBindCtx>) -> Result<()> {
-        let mut state = self.result.borrow_mut();
+        let mut state = self.result.lock();
         if !state.in_operation {
             if self.clipboard {
                 state.reset();
@@ -231,10 +238,10 @@ impl IDataObjectAsyncCapability_Impl for FileDataObject_Impl {
         Ok(())
     }
     fn InOperation(&self) -> Result<BOOL> {
-        Ok(self.result.borrow().in_operation.into())
+        Ok(self.result.lock().in_operation.into())
     }
     fn EndOperation(&self, result: HRESULT, _: Ref<IBindCtx>, effects: u32) -> Result<()> {
-        let mut state = self.result.borrow_mut();
+        let mut state = self.result.lock();
         self.end_operation(&mut state);
         if !state.reported {
             state.reported = true;
@@ -261,7 +268,7 @@ impl IDataObjectAsyncCapability_Impl for FileDataObject_Impl {
 
 impl Drop for FileDataObject {
     fn drop(&mut self) {
-        let mut state = self.result.borrow_mut();
+        let mut state = self.result.lock();
         // A target that began extracting and vanished never calls EndOperation.
         self.end_operation(&mut state);
         if !state.reported {
@@ -306,7 +313,7 @@ fn set_bytes(object: &IDataObject, format: u16, bytes: &[u8]) -> Result<()> {
 fn data_object(
     files: FileTransfer,
     clipboard: bool,
-) -> Result<(IDataObject, Rc<RefCell<TransferResult>>)> {
+) -> Result<(IDataObject, Arc<Mutex<TransferResult>>)> {
     struct IdLists(Vec<LPITEMIDLIST>);
     impl Drop for IdLists {
         fn drop(&mut self) {
@@ -345,12 +352,12 @@ fn data_object(
     if let Some(bytes) = files.encode(gpui::FILE_TRANSFER_MIME) {
         set_bytes(&inner, *PRIVATE, &bytes)?;
     }
-    let result = Rc::new(RefCell::new(TransferResult {
+    let result = Arc::new(Mutex::new(TransferResult {
         async_mode: true,
         ..Default::default()
     }));
     let object = FileDataObject {
-        inner,
+        inner: AgileReference::new(&inner)?,
         files,
         result: result.clone(),
         clipboard,
@@ -410,7 +417,7 @@ pub(crate) fn drag_files(window: HWND, files: FileTransfer) -> Option<FileTransf
     };
     let allowed = EFFECT_COPY | effect_of(files.operation);
     let effect = unsafe { SHDoDragDrop(Some(window), &object, None::<&IDropSource>, allowed) }.ok();
-    let mut state = result.borrow_mut();
+    let mut state = result.lock();
     state.drag_effect = effect;
     if state.in_operation || state.reported {
         return None;
@@ -590,6 +597,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn data_object_serves_shell_formats_across_apartments() {
+        let _apartment = Apartment::new();
+        let (object, _) = data_object(files(std::env::current_exe().unwrap(), 0), false).unwrap();
+        let reference = AgileReference::new(&object).unwrap();
+        let worker = std::thread::spawn(move || {
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED as u32)
+                    .ok()
+                    .unwrap()
+            };
+            let _apartment = gpui_util::defer(|| unsafe { CoUninitialize() });
+            let object = reference.resolve().unwrap();
+            let format = FORMATETC {
+                cfFormat: CLIPFORMAT(CF_HDROP as u16),
+                dwAspect: DVASPECT_CONTENT as u32,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL as u32,
+                ..Default::default()
+            };
+            assert_eq!(unsafe { object.QueryGetData(&format) }, S_OK);
+            drop(object);
+            drop(reference);
+        });
+        // Standard COM marshaling dispatches the worker's call on this STA.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut msg = MSG::default();
+        while !worker.is_finished() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for COM"
+            );
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE as u32).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        worker.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn final_release_cancels_an_unfinished_extraction(cx: &mut gpui::TestAppContext) {
+        let _apartment = Apartment::new();
+        let files = files(std::env::current_exe().unwrap(), 0x7e57_1002);
+        let (object, _) = data_object(files.clone(), false).unwrap();
+        let asynchronous = object.cast::<IDataObjectAsyncCapability>().unwrap();
+        unsafe { asynchronous.StartOperation(None::<&IBindCtx>).ok().unwrap() };
+        drop(asynchronous);
+        assert!(cx.update(|cx| cx.file_transfer_is_active(files.ownership)));
+        drop(object);
+        assert!(!cx.update(|cx| cx.file_transfer_is_active(files.ownership)));
+        let completions: Vec<_> = cx
+            .update(|cx| cx.take_file_transfer_completions())
+            .into_iter()
+            .filter(|completion| completion.files == files)
+            .collect();
+        assert_eq!(completions.len(), 1);
+        assert_eq!(completions[0].operation, None);
+    }
+
     #[gpui::test]
     fn clipboard_reports_each_paste_with_fresh_effects(cx: &mut gpui::TestAppContext) {
         let _apartment = Apartment::new();
@@ -633,9 +703,9 @@ mod tests {
             (S_OK, EFFECT_MOVE, None, None, false),
         ] {
             unsafe { asynchronous.StartOperation(None::<&IBindCtx>).ok().unwrap() };
-            assert!(state.borrow().performed.is_none());
-            assert!(state.borrow().pasted.is_none());
-            assert!(!state.borrow().recycle_bin);
+            assert!(state.lock().performed.is_none());
+            assert!(state.lock().pasted.is_none());
+            assert!(!state.lock().recycle_bin);
             // A repeated StartOperation must not count another extraction.
             unsafe { asynchronous.StartOperation(None::<&IBindCtx>).ok().unwrap() };
             set_bytes(&object, *PERFORMED, &effect.to_le_bytes()).unwrap();

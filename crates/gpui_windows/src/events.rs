@@ -342,6 +342,8 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
+        self.revoke_drag_drop();
+        self.state.direct_manipulation.detach();
         #[cfg(feature = "windows-wgpu")]
         self.state.renderer.borrow_mut().destroy();
         let callback = { self.state.callbacks.close.take() };

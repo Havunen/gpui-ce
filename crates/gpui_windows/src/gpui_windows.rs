@@ -20,6 +20,7 @@ mod platform;
 mod renderer;
 mod system_notifications;
 mod system_settings;
+mod ui_callback;
 mod util;
 mod vsync;
 mod window;

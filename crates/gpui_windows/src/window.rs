@@ -18,6 +18,9 @@ use smallvec::SmallVec;
 use windows_core::*;
 
 use crate::direct_manipulation::DirectManipulationHandler;
+use crate::ui_callback::{CallbackSlots, Registration, UiCallback};
+
+thread_local! { static DROP_TARGETS: CallbackSlots<WindowsWindowInner> = Default::default(); }
 use crate::*;
 use gpui::*;
 
@@ -91,6 +94,7 @@ pub struct WindowsWindowState {
 pub(crate) struct WindowsWindowInner {
     hwnd: HWND,
     drop_target_helper: IDropTargetHelper,
+    drop_target: Cell<Option<Registration<WindowsWindowInner>>>,
     pub(crate) state: WindowsWindowState,
     system_settings: WindowsSystemSettings,
     pub(crate) handle: AnyWindowHandle,
@@ -273,6 +277,7 @@ impl WindowsWindowInner {
         Ok(Rc::new(Self {
             hwnd,
             drop_target_helper: context.drop_target_helper.clone(),
+            drop_target: Cell::new(None),
             state,
             handle: context.handle,
             hide_title_bar: context.hide_title_bar,
@@ -559,9 +564,9 @@ impl WindowsWindow {
         // so check the inner result first.
         let this = context.inner.take().transpose()?;
         let hwnd = creation_result?;
-        let this = this.unwrap();
+        let this = Self(this.unwrap());
 
-        register_drag_drop(&this)?;
+        register_drag_drop(&this.0)?;
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
         this.state.border_offset.update(hwnd)?;
@@ -580,7 +585,7 @@ impl WindowsWindow {
             }));
         }
 
-        Ok(Self(this))
+        Ok(this)
     }
 }
 
@@ -609,7 +614,7 @@ impl Drop for WindowsWindow {
             .spawn(async move {
                 let handle = this.hwnd;
                 unsafe {
-                    RevokeDragDrop(handle).ok().log_err();
+                    this.revoke_drag_drop();
                     DestroyWindow(handle).ok().log_err();
                 }
             })
@@ -1288,14 +1293,21 @@ impl accesskit::ActionHandler for A11yActionHandler {
     }
 }
 
-#[implement(IDropTarget)]
-struct WindowsDragDropHandler(pub Rc<WindowsWindowInner>);
+#[implement(IDropTarget, Agile = false)]
+struct WindowsDragDropHandler(UiCallback<WindowsWindowInner>);
 
-impl WindowsDragDropHandler {
+impl WindowsWindowInner {
+    pub(crate) fn revoke_drag_drop(&self) {
+        if let Some(registration) = self.drop_target.take() {
+            drop(registration);
+            unsafe { RevokeDragDrop(self.hwnd).ok().log_err() };
+        }
+    }
+
     fn handle_drag_drop(&self, input: PlatformInput) {
-        if let Some(mut func) = self.0.state.callbacks.input.take() {
+        if let Some(mut func) = self.state.callbacks.input.take() {
             func(input);
-            self.0.state.callbacks.input.set(Some(func));
+            self.state.callbacks.input.set(Some(func));
         }
     }
 }
@@ -1309,6 +1321,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut u32,
     ) -> windows_core::Result<()> {
+        let window = self.0.get()?;
         unsafe {
             let idata_obj = pdataobj.ok()?;
             let config = FORMATETC {
@@ -1332,10 +1345,10 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                 with_file_names(hdrop, |file_name| paths.push(PathBuf::from(file_name)));
                 ReleaseStgMedium(&mut idata);
                 let mut cursor_position = cursor_position;
-                ScreenToClient(self.0.hwnd, &mut cursor_position)
+                ScreenToClient(window.hwnd, &mut cursor_position)
                     .ok()
                     .log_err();
-                let scale_factor = self.0.state.scale_factor.get();
+                let scale_factor = window.state.scale_factor.get();
                 let input = PlatformInput::FileDrop(FileDropEvent::Entered {
                     position: logical_point(
                         cursor_position.x as f32,
@@ -1344,13 +1357,13 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                     ),
                     paths: ExternalPaths(paths),
                 });
-                self.handle_drag_drop(input);
+                window.handle_drag_drop(input);
             } else {
                 *pdweffect = DROPEFFECT_NONE as u32;
             }
-            self.0
+            window
                 .drop_target_helper
-                .DragEnter(self.0.hwnd, idata_obj, &cursor_position, *pdweffect)
+                .DragEnter(window.hwnd, idata_obj, &cursor_position, *pdweffect)
                 .ok()
                 .log_err();
         }
@@ -1363,19 +1376,20 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut u32,
     ) -> windows_core::Result<()> {
+        let window = self.0.get()?;
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         unsafe {
             *pdweffect = drop_effect(*pdweffect);
-            self.0
+            window
                 .drop_target_helper
                 .DragOver(&cursor_position, *pdweffect)
                 .ok()
                 .log_err();
-            ScreenToClient(self.0.hwnd, &mut cursor_position)
+            ScreenToClient(window.hwnd, &mut cursor_position)
                 .ok()
                 .log_err();
         }
-        let scale_factor = self.0.state.scale_factor.get();
+        let scale_factor = window.state.scale_factor.get();
         let input = PlatformInput::FileDrop(FileDropEvent::Pending {
             position: logical_point(
                 cursor_position.x as f32,
@@ -1383,17 +1397,18 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
                 scale_factor,
             ),
         });
-        self.handle_drag_drop(input);
+        window.handle_drag_drop(input);
 
         Ok(())
     }
 
     fn DragLeave(&self) -> windows_core::Result<()> {
+        let window = self.0.get()?;
         unsafe {
-            self.0.drop_target_helper.DragLeave().ok().log_err();
+            window.drop_target_helper.DragLeave().ok().log_err();
         }
         let input = PlatformInput::FileDrop(FileDropEvent::Exited);
-        self.handle_drag_drop(input);
+        window.handle_drag_drop(input);
 
         Ok(())
     }
@@ -1405,6 +1420,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pt: &POINTL,
         pdweffect: *mut u32,
     ) -> windows_core::Result<()> {
+        let window = self.0.get()?;
         let idata_obj = pdataobj.ok()?;
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
         let operation = if drop_effect(unsafe { *pdweffect }) == DROPEFFECT_MOVE as u32 {
@@ -1415,16 +1431,16 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let transfer = crate::file_transfer::capture_drop(idata_obj, operation);
         unsafe {
             *pdweffect = DROPEFFECT_COPY as u32;
-            self.0
+            window
                 .drop_target_helper
                 .Drop(idata_obj, &cursor_position, *pdweffect)
                 .ok()
                 .log_err();
-            ScreenToClient(self.0.hwnd, &mut cursor_position)
+            ScreenToClient(window.hwnd, &mut cursor_position)
                 .ok()
                 .log_err();
         }
-        let scale_factor = self.0.state.scale_factor.get();
+        let scale_factor = window.state.scale_factor.get();
         let input = PlatformInput::FileDrop(FileDropEvent::SubmitWithTransfer {
             position: logical_point(
                 cursor_position.x as f32,
@@ -1433,7 +1449,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
             ),
             transfer,
         });
-        self.handle_drag_drop(input);
+        window.handle_drag_drop(input);
 
         Ok(())
     }
@@ -1682,7 +1698,8 @@ fn get_module_handle() -> HMODULE {
 
 fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
     let window_handle = window.hwnd;
-    let handler = WindowsDragDropHandler(window.clone());
+    let registration = Registration::new(&DROP_TARGETS, window);
+    let handler = WindowsDragDropHandler(registration.callback());
     // The lifetime of `IDropTarget` is handled by Windows, it won't release until
     // we call `RevokeDragDrop`.
     // So, it's safe to drop it here.
@@ -1692,6 +1709,7 @@ fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
             .ok()
             .context("unable to register drag-drop event")?;
     }
+    window.drop_target.set(Some(registration));
     Ok(())
 }
 

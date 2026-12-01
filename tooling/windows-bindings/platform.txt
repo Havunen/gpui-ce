@@ -38,6 +38,7 @@ Windows.Win32.COLORREF
 Windows.Win32.COMDLG_FILTERSPEC
 Windows.Win32.COMPOSITIONFORM
 Windows.Win32.CO_E_NOTINITIALIZED
+Windows.Win32.CO_E_OBJNOTCONNECTED
 Windows.Win32.CPS_COMPLETE
 Windows.Win32.CREATESTRUCTW
 Windows.Win32.CREDENTIALW
@@ -316,6 +317,7 @@ Windows.Win32.LoadLibraryA
 Windows.Win32.FreeLibrary
 Windows.Win32.DXGI_ERROR_NOT_FOUND
 Windows.Win32.RPC_E_CHANGED_MODE
+Windows.Win32.RPC_E_WRONG_THREAD
 Windows.Win32.SPI_GETFONTSMOOTHING
 Windows.Win32.SW_HIDE
 Windows.Win32.UnionRect
@@ -459,7 +461,7 @@ Windows.Win32.IDataObjectAsyncCapability
 Windows.Win32.IDirectManipulationContent::{GetContentTransform, SetTag}
 Windows.Win32.IDirectManipulationManager::{Activate, CreateViewport, Deactivate, GetUpdateManager}
 Windows.Win32.IDirectManipulationUpdateManager::{Update}
-Windows.Win32.IDirectManipulationViewport::{Abandon, ActivateConfiguration, AddEventHandler, Enable, GetStatus, SetContact, SetTag, SetViewportOptions, SetViewportRect, Stop, ZoomToRect}
+Windows.Win32.IDirectManipulationViewport::{Abandon, ActivateConfiguration, AddEventHandler, Enable, GetStatus, RemoveEventHandler, SetContact, SetTag, SetViewportOptions, SetViewportRect, Stop, ZoomToRect}
 Windows.Win32.IDirectManipulationViewportEventHandler
 Windows.Win32.IDispatch::{}
 Windows.Win32.IDropTarget
