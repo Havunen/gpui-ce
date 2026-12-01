@@ -2,8 +2,9 @@ mod wgpu_atlas;
 mod wgpu_context;
 mod wgpu_renderer;
 
-#[cfg(all(test, not(target_family = "wasm")))]
-mod test_gpu;
+#[cfg(all(any(test, feature = "test-support"), not(target_family = "wasm")))]
+#[doc(hidden)]
+pub mod test_gpu;
 
 pub use wgpu;
 pub use wgpu_atlas::*;
