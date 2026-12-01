@@ -2031,8 +2031,13 @@ impl ParleyTextSystem {
                     continue;
                 }
 
+                // The first run inherits its family list from the paragraph root.
+                if run_index != 0 {
+                    let families = FontFamily::from(family_lists[run_index].as_slice());
+                    push_style(StyleProperty::FontFamily(families), range.clone());
+                }
+
                 for property in [
-                    StyleProperty::FontFamily(FontFamily::from(family_lists[run_index].as_slice())),
                     StyleProperty::FontWeight(FontWeight::new(descriptor.weight.0)),
                     StyleProperty::FontWidth(parley::FontWidth::from_percentage(
                         descriptor.width.0,
@@ -2411,7 +2416,10 @@ impl PlatformTextSystem for ParleyTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         let blobs = fonts
             .into_iter()
-            .map(|bytes| Blob::from(bytes.into_owned()))
+            .map(|bytes| match bytes {
+                Cow::Borrowed(data) => Blob::new(Arc::new(data)),
+                Cow::Owned(data) => Blob::from(data),
+            })
             .collect::<Vec<_>>();
 
         {
@@ -2686,6 +2694,27 @@ mod tests {
     }
 
     #[test]
+    fn registered_faces_retain_borrowed_and_owned_font_data() {
+        let system = ParleyTextSystem::new(TestTextSystem);
+        let borrowed = IBM_PLEX.data;
+        system
+            .add_fonts(vec![
+                Cow::Borrowed(borrowed),
+                Cow::Owned(LILEX.data.to_vec()),
+            ])
+            .unwrap();
+
+        let plex = system.font_id(&font(IBM_PLEX.family)).unwrap();
+        let lilex = system.font_id(&font(LILEX.family)).unwrap();
+        let faces = system.font_instances.read();
+        assert!(std::ptr::eq(
+            faces.get(plex).unwrap().data.as_ref(),
+            borrowed
+        ));
+        assert_eq!(faces.get(lilex).unwrap().data.as_ref(), LILEX.data);
+    }
+
+    #[test]
     fn font_registration_is_atomic() {
         let mut context = empty_font_context();
         register_bytes(&mut context, &[LILEX.data]).unwrap();
@@ -2825,6 +2854,27 @@ mod tests {
                 assert_eq!(layout.paint_fragments[0].font_id, expected, "{families:?}");
             }
         }
+    }
+
+    #[test]
+    fn runs_with_the_same_primary_family_use_their_own_fallbacks() {
+        let system = test_system_with_fonts(&[IBM_PLEX, LILEX, SOURCE_SERIF]);
+        let families = [LILEX.family, SOURCE_SERIF.family];
+        let runs = families.map(|family| {
+            let mut run = text_run("a", "Missing family");
+            run.font.fallbacks = Some(FontFallbacks::from_fonts(vec![family.to_owned()]));
+            run
+        });
+        let layout = layout_line(&system, "aa", px(16.), &runs);
+        let [first, second] = families.map(|family| system.font_id(&font(family)).unwrap());
+        assert_eq!(
+            layout
+                .paint_fragments
+                .iter()
+                .map(|fragment| (fragment.source_run, fragment.font_id))
+                .collect::<Vec<_>>(),
+            [(0, first), (1, second)]
+        );
     }
 
     #[cfg(feature = "system-fonts")]
