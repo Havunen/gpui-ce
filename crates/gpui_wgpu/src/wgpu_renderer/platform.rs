@@ -118,16 +118,17 @@ impl WgpuRenderer {
         backend: Option<NativeBackend>,
     ) -> anyhow::Result<Self> {
         let mut context_slot = gpu_context.borrow_mut();
-        let (context, surface) = match context_slot.as_mut() {
+        let (context, surface, applied_configuration) = match context_slot.as_mut() {
             Some(context) => {
                 let surface = create_surface(&context.instance, surface_target)?;
                 context.check_compatible_with_surface(&surface)?;
-                (context, surface)
+                (context, surface, None)
             }
             None => {
-                let (context, surface) = initialize_context_and_surface(
+                let (context, surface, applied_configuration) = initialize_context_and_surface(
                     display,
                     surface_target,
+                    &config,
                     compositor_gpu,
                     if backend.is_some() {
                         SoftwareAdapterPolicy::Reject
@@ -137,7 +138,11 @@ impl WgpuRenderer {
                     extra_requirements.as_ref(),
                     backend,
                 )?;
-                (context_slot.insert(context), surface)
+                (
+                    context_slot.insert(context),
+                    surface,
+                    Some(applied_configuration),
+                )
             }
         };
         let mut renderer = initialize_checked(context, backend, || {
@@ -145,6 +150,7 @@ impl WgpuRenderer {
                 Some(Rc::clone(&gpu_context)),
                 context,
                 Some(surface),
+                applied_configuration,
                 config,
                 compositor_gpu,
                 extra_requirements,
@@ -166,6 +172,7 @@ impl WgpuRenderer {
             None,
             context,
             Some(surface),
+            None,
             config,
             None,
             None,
@@ -365,13 +372,15 @@ impl WgpuRenderer {
             self.faults.recovery_not_before = None;
         }
 
-        let surface = if needs_new_context {
+        let config = self.target.recovery_config();
+        let (surface, applied_configuration) = if needs_new_context {
             log::warn!("GPU device lost, recreating context...");
             self.resources = None;
             *gpu_context.borrow_mut() = None;
-            let (new_context, surface) = match initialize_context_and_surface(
+            let (new_context, surface, applied_configuration) = match initialize_context_and_surface(
                 display,
                 surface_target,
+                &config,
                 self.compositor_gpu,
                 SoftwareAdapterPolicy::Reject,
                 self.extra_requirements.as_ref(),
@@ -385,17 +394,16 @@ impl WgpuRenderer {
                 }
             };
             *gpu_context.borrow_mut() = Some(new_context);
-            surface
+            (surface, Some(applied_configuration))
         } else {
             let context_slot = gpu_context.borrow();
             let instance = &context_slot
                 .as_ref()
                 .expect("a recovered context must exist")
                 .instance;
-            create_surface(instance, surface_target)?
+            (create_surface(instance, surface_target)?, None)
         };
 
-        let config = self.target.recovery_config();
         let gpu_context = Rc::clone(gpu_context);
         let context_slot = gpu_context.borrow();
         let context = context_slot.as_ref().expect("context should exist");
@@ -409,6 +417,7 @@ impl WgpuRenderer {
                 Some(Rc::clone(&gpu_context)),
                 context,
                 Some(surface),
+                applied_configuration,
                 config,
                 self.compositor_gpu,
                 self.extra_requirements.clone(),
@@ -579,25 +588,32 @@ mod initialization_tests {
 }
 
 #[cfg(not(target_family = "wasm"))]
+/// Also returns the configuration adapter selection applied to the surface.
 fn initialize_context_and_surface(
     display: DisplayHandleSource<'_>,
     surface_target: NativeSurfaceTarget,
+    config: &WgpuSurfaceConfig,
     compositor_gpu: Option<CompositorGpuHint>,
     adapter_policy: SoftwareAdapterPolicy,
     extra_requirements: Option<&WgpuDeviceRequirements>,
     backend: Option<NativeBackend>,
-) -> anyhow::Result<(WgpuContext, wgpu::Surface<'static>)> {
+) -> anyhow::Result<(
+    WgpuContext,
+    wgpu::Surface<'static>,
+    wgpu::SurfaceConfiguration,
+)> {
     let attempt = |backend: NativeBackend| {
         let instance = backend.instance(display());
         let surface = create_surface(&instance.raw, surface_target)?;
-        let context = WgpuContext::new_with_adapter_policy(
+        let (context, applied_configuration) = WgpuContext::new_with_adapter_policy(
             instance,
             &surface,
+            config,
             compositor_gpu,
             adapter_policy,
             extra_requirements,
         )?;
-        Ok((context, surface))
+        Ok((context, surface, applied_configuration))
     };
     match backend {
         Some(backend) => attempt(backend),

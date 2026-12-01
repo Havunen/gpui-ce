@@ -23,6 +23,7 @@ impl WgpuRenderer {
             None,
             context,
             None,
+            None,
             WgpuSurfaceConfig {
                 size,
                 transparent: false,
