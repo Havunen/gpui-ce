@@ -504,6 +504,7 @@ mod tests {
 
     #[test]
     fn before_frame_skips_uploads_for_removed_texture() -> anyhow::Result<()> {
+        let _gpu_test_guard = crate::test_gpu::guard();
         let (device, queue) = test_device_and_queue()?;
 
         let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
@@ -528,6 +529,7 @@ mod tests {
 
     #[test]
     fn remove_deallocates_tile_space_for_reuse() -> anyhow::Result<()> {
+        let _gpu_test_guard = crate::test_gpu::guard();
         let (device, queue) = test_device_and_queue()?;
         let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
 
@@ -572,6 +574,7 @@ mod tests {
 
     #[test]
     fn reusing_an_atlas_texture_slot_changes_its_identity() -> anyhow::Result<()> {
+        let _gpu_test_guard = crate::test_gpu::guard();
         let (device, queue) = test_device_and_queue()?;
         let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
         let size = Size {

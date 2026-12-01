@@ -20,6 +20,7 @@ const TARGET: Size<DevicePixels> = Size {
 
 #[test]
 fn filled_path_resolves_without_invalidating_the_frame() {
+    let _gpu_test_guard = gpui_ce_wgpu::test_gpu::guard();
     let mut renderer = WgpuHeadlessRenderer::new().expect("headless renderer");
     let mut scene = Scene::default();
     scene.insert_primitive(Quad {
@@ -93,6 +94,7 @@ fn tile(renderer: &WgpuHeadlessRenderer, key: AtlasKey, bytes: Vec<u8>) -> Atlas
 
 #[test]
 fn every_primitive_kind_renders() {
+    let _gpu_test_guard = gpui_ce_wgpu::test_gpu::guard();
     let mut renderer = WgpuHeadlessRenderer::new().expect("headless renderer");
     let mono = tile(
         &renderer,
@@ -307,6 +309,7 @@ fn every_primitive_kind_renders() {
 
 #[test]
 fn smoothed_primitives_share_one_contour() {
+    let _gpu_test_guard = gpui_ce_wgpu::test_gpu::guard();
     let mut renderer = WgpuHeadlessRenderer::new().expect("headless renderer");
     let image_tile = tile(
         &renderer,
@@ -541,6 +544,7 @@ fn smoothed_primitives_share_one_contour() {
 fn smoothed_fill_and_border_trace_the_same_contour() {
     // Fills may take the superellipse shortcut while bordered quads always trace the Figma
     // contour. Both must land on one edge, or a fill pulls away from its own border.
+    let _gpu_test_guard = gpui_ce_wgpu::test_gpu::guard();
     let mut renderer = WgpuHeadlessRenderer::new().expect("headless renderer");
     let target = Size {
         width: DevicePixels(320),
@@ -599,6 +603,7 @@ fn smoothed_fill_and_border_trace_the_same_contour() {
 
 #[test]
 fn content_mask_fades_quad_edges() {
+    let _gpu_test_guard = gpui_ce_wgpu::test_gpu::guard();
     let mut renderer = WgpuHeadlessRenderer::new().expect("headless renderer");
     let mut scene = Scene::default();
     let red: Hsla = gpui::rgb_to_hsla(gpui::rgb(0xff0000));
