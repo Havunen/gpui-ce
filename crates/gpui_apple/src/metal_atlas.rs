@@ -55,6 +55,7 @@ impl PlatformAtlas for MetalAtlas {
         let Some((size, bytes)) = build()? else {
             return Ok(None);
         };
+        key.texture_kind().validate_upload(size, &bytes)?;
         let tile = lock.insert_tile(key.clone(), size, &bytes)?;
 
         Ok(Some(tile))
@@ -120,6 +121,12 @@ impl PlatformAtlas for MetalAtlas {
     }
 }
 
+/// Max texture size on all modern Apple GPUs. Anything bigger than that crashes in validateWithDevice.
+const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
+    width: DevicePixels(16384),
+    height: DevicePixels(16384),
+};
+
 impl MetalAtlasState {
     fn insert_tile(
         &mut self,
@@ -127,6 +134,10 @@ impl MetalAtlasState {
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> Result<AtlasTile> {
+        anyhow::ensure!(
+            size.width.0 <= MAX_ATLAS_SIZE.width.0 && size.height.0 <= MAX_ATLAS_SIZE.height.0,
+            "atlas tile {size:?} exceeds the Metal texture limit {MAX_ATLAS_SIZE:?}"
+        );
         let tile = self
             .allocate(size, key.texture_kind())
             .context("failed to allocate")?;
@@ -169,11 +180,6 @@ impl MetalAtlasState {
         const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
             width: DevicePixels(1024),
             height: DevicePixels(1024),
-        };
-        // Max texture size on all modern Apple GPUs. Anything bigger than that crashes in validateWithDevice.
-        const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
-            width: DevicePixels(16384),
-            height: DevicePixels(16384),
         };
         let size = min_size.min(&MAX_ATLAS_SIZE).max(&DEFAULT_ATLAS_SIZE);
         let texture_descriptor = metal::TextureDescriptor::new();
@@ -343,6 +349,53 @@ mod tests {
             })
             .expect("allocation should succeed")
             .expect("callback returns Some")
+    }
+
+    #[test]
+    fn unallocatable_tiles_are_rejected_without_creating_a_texture() {
+        let Some(atlas) = create_atlas() else {
+            return;
+        };
+        let key = make_image_key(1, 0);
+        let empty_width = Size {
+            width: DevicePixels(0),
+            height: DevicePixels(8),
+        };
+        let empty_height = Size {
+            width: DevicePixels(8),
+            height: DevicePixels(0),
+        };
+        let too_wide = Size {
+            width: DevicePixels(MAX_ATLAS_SIZE.width.0 + 1),
+            height: DevicePixels(1),
+        };
+        let small = Size {
+            width: DevicePixels(8),
+            height: DevicePixels(8),
+        };
+        let rejected_uploads = [
+            (empty_width, 0),
+            (empty_height, 0),
+            (too_wide, (too_wide.width.0 as usize) * 4),
+            (small, 8 * 8 * 4 - 1),
+        ];
+
+        for (size, byte_count) in rejected_uploads {
+            let result = atlas.get_or_insert_with(&key, &mut || {
+                Ok(Some((size, Cow::Owned(vec![0u8; byte_count]))))
+            });
+            assert!(
+                result.is_err(),
+                "{size:?} with {byte_count} bytes cannot be uploaded"
+            );
+            assert!(
+                atlas.0.lock().polychrome_textures.textures.is_empty(),
+                "rejecting {size:?} must not leave a texture behind"
+            );
+        }
+
+        insert_tile(&atlas, &key, small);
+        assert_eq!(atlas.0.lock().polychrome_textures.textures.len(), 1);
     }
 
     #[test]
