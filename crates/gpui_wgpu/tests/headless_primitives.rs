@@ -645,3 +645,59 @@ fn content_mask_fades_quad_edges() {
     // The unfaded right edge still clips hard at the mask boundary.
     assert_eq!(pixel(101, 50)[0], 0);
 }
+
+#[test]
+fn border_inner_edge_keeps_its_color_over_a_transparent_fill() {
+    let _gpu_test_guard = gpui_ce_wgpu::test_gpu::guard();
+    let mut renderer = WgpuHeadlessRenderer::new().expect("headless renderer");
+    let white: Hsla = gpui::rgb_to_hsla(gpui::rgb(0xffffff));
+    let red: Hsla = gpui::rgb_to_hsla(gpui::rgb(0xff0000));
+
+    // A 2.5px border ends halfway through the pixel column at x + 2, so that
+    // column is half border and half fill.
+    let outline = |x: f32, corner_radius: f32, corner_smoothing: f32| Quad {
+        order: 1,
+        bounds: bounds(x, 20.0, 60.0, 60.0),
+        content_mask: full_mask(),
+        background: solid_background(gpui::transparent_black()),
+        border_color: red.into(),
+        border_widths: Edges::all(ScaledPixels(2.5)),
+        corner_radii: Corners::all(ScaledPixels(corner_radius)),
+        corner_smoothing,
+        ..Default::default()
+    };
+    let mut scene = Scene::default();
+    scene.insert_primitive(Quad {
+        order: 0,
+        bounds: bounds(0.0, 0.0, 310.0, 100.0),
+        content_mask: full_mask(),
+        background: solid_background(white),
+        ..Default::default()
+    });
+    scene.insert_primitive(outline(20.0, 0.0, 0.0));
+    scene.insert_primitive(outline(120.0, 12.0, 0.6));
+    scene.finish();
+
+    let image = renderer
+        .render_scene_to_image(&scene, TARGET)
+        .expect("render must succeed");
+    for (name, x) in [("plain", 22), ("smoothed", 122)] {
+        let [red, green, blue, _] = image.get_pixel(x, 50).0;
+        // Half-covered red over white keeps full red and half of the white
+        // behind it. Mixing in the transparent fill's black darkens the red.
+        assert!(
+            red >= 247 && (120..=136).contains(&green) && (120..=136).contains(&blue),
+            "{name} border inner edge at ({x},50): got ({red},{green},{blue}), expected about (255,128,128)"
+        );
+        assert_eq!(
+            image.get_pixel(x - 1, 50).0[..3],
+            [255, 0, 0],
+            "{name} border body"
+        );
+        assert_eq!(
+            image.get_pixel(x + 1, 50).0[..3],
+            [255, 255, 255],
+            "{name} fill shows the backdrop"
+        );
+    }
+}
