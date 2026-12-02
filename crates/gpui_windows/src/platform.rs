@@ -106,7 +106,7 @@ impl WindowsPlatform {
     pub fn new_with_renderer(headless: bool, options: WindowsRendererOptions) -> Result<Self> {
         let renderer_context = RendererContext::new(options)?;
         unsafe {
-            OleInitialize(std::ptr::null())
+            OleInitialize(std::ptr::null_mut())
                 .ok()
                 .context("unable to initialize Windows OLE")?;
         }
@@ -129,7 +129,7 @@ impl WindowsPlatform {
             dispatcher: None,
         };
         let result = unsafe {
-            CreateWindowExW(
+            crate::non_null_handle(CreateWindowExW(
                 0,
                 PLATFORM_WINDOW_CLASS_NAME,
                 None,
@@ -141,9 +141,8 @@ impl WindowsPlatform {
                 Some(HWND_MESSAGE),
                 None,
                 None,
-                Some(&raw const context as *const _),
-            )
-            .ok()
+                Some((&raw mut context).cast()),
+            ))
         };
         let inner = context
             .inner
@@ -162,7 +161,7 @@ impl WindowsPlatform {
 
         let drop_target_helper: Option<IDropTargetHelper> = if !headless {
             Some(unsafe {
-                CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)
+                CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER as u32)
                     .context("Error creating drop target helper.")?
             })
         } else {
@@ -283,7 +282,7 @@ impl WindowsPlatform {
 
     fn find_current_active_window(&self) -> Option<HWND> {
         let active_window_hwnd = unsafe { GetActiveWindow() };
-        if active_window_hwnd.is_invalid() {
+        if active_window_hwnd.is_null() {
             return None;
         }
         self.raw_window_handles
@@ -353,7 +352,7 @@ fn translate_accelerator(msg: &MSG) -> Option<()> {
     }
 
     let result = unsafe { SendMessageW(msg.hwnd, WM_GPUI_KEYDOWN as u32, msg.wParam, msg.lParam) };
-    (result.0 == 0).then_some(())
+    (result == 0).then_some(())
 }
 
 fn encode_restart_arguments(arguments: &[OsString]) -> OsString {
@@ -673,11 +672,10 @@ impl Platform for WindowsPlatform {
         if notification.is_none() {
             *notification = unsafe {
                 // SAFETY: self.handle is the platform window receiving WM_POWERBROADCAST.
-                RegisterSuspendResumeNotification(
-                    HANDLE(self.handle.0),
+                crate::non_null_handle(RegisterSuspendResumeNotification(
+                    self.handle.cast(),
                     DEVICE_NOTIFY_WINDOW_HANDLE as u32,
-                )
-                .ok()
+                ))
                 .log_err()
             };
         }
@@ -776,11 +774,11 @@ impl Platform for WindowsPlatform {
 
     fn set_cursor_style(&self, style: CursorStyle) {
         let hcursor = load_cursor(style);
-        if self.inner.state.current_cursor.get().map(|c| c.0) != hcursor.map(|c| c.0) {
+        if self.inner.state.current_cursor.get() != hcursor {
             self.post_message(
                 WM_GPUI_CURSOR_STYLE_CHANGED as u32,
-                WPARAM(0),
-                LPARAM(hcursor.map_or(0, |c| c.0 as isize)),
+                0,
+                hcursor.map_or(0, |c| c as isize),
             );
             self.inner.state.current_cursor.set(hcursor);
         }
@@ -848,8 +846,12 @@ impl Platform for WindowsPlatform {
             .chain(Some(0))
             .collect_vec();
         self.foreground_executor().spawn(async move {
-            let credentials = CREDENTIALW {
-                LastWritten: unsafe { GetSystemTimeAsFileTime() },
+            let mut credentials = CREDENTIALW {
+                LastWritten: {
+                    let mut time = FILETIME::default();
+                    unsafe { GetSystemTimeAsFileTime(&mut time) };
+                    time
+                },
                 Flags: (0),
                 Type: (CRED_TYPE_GENERIC as u32),
                 TargetName: PWSTR::from_raw(target_name.as_mut_ptr()),
@@ -860,7 +862,7 @@ impl Platform for WindowsPlatform {
                 ..CREDENTIALW::default()
             };
             unsafe {
-                CredWriteW(&credentials, 0).ok().map_err(|err| {
+                CredWriteW(&mut credentials, 0).ok().map_err(|err| {
                     anyhow!(
                         "Failed to write credentials to Windows Credential Manager: {}",
                         err,
@@ -941,8 +943,8 @@ impl Platform for WindowsPlatform {
             PostMessageW(
                 Some(self.handle),
                 WM_GPUI_DOCK_MENU_ACTION as u32,
-                WPARAM(self.inner.validation_number),
-                LPARAM(action as isize),
+                self.inner.validation_number,
+                action as isize,
             )
             .ok()
             .log_err();
@@ -1008,24 +1010,24 @@ impl WindowsPlatformInner {
             _ => None,
         };
         if let Some(result) = handled {
-            LRESULT(result)
+            result
         } else {
             unsafe { DefWindowProcW(handle, msg, wparam, lparam) }
         }
     }
 
     fn handle_gpui_events(&self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
-        if wparam.0 != self.validation_number {
+        if wparam != self.validation_number {
             log::error!("Wrong validation number while processing message: {message}");
             return None;
         }
         match message as i32 {
             WM_GPUI_CLOSE_ONE_WINDOW => {
-                self.close_one_window(HWND(lparam.0 as _));
+                self.close_one_window(lparam as _);
                 Some(0)
             }
             WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD => self.run_foreground_task(),
-            WM_GPUI_DOCK_MENU_ACTION => self.handle_dock_action_event(lparam.0 as _),
+            WM_GPUI_DOCK_MENU_ACTION => self.handle_dock_action_event(lparam as _),
             WM_GPUI_KEYBOARD_LAYOUT_CHANGED => self.handle_keyboard_layout_change(),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
             WM_GPUI_END_SESSION => self.handle_end_session(),
@@ -1057,11 +1059,13 @@ impl WindowsPlatformInner {
             return false;
         };
         let mut lock = all_windows.write();
-        let index = lock
+        // A window whose creation failed is destroyed without ever being registered.
+        if let Some(index) = lock
             .iter()
             .position(|handle| handle.as_raw() == target_window)
-            .unwrap();
-        lock.remove(index);
+        {
+            lock.remove(index);
+        }
 
         lock.is_empty()
     }
@@ -1099,8 +1103,8 @@ impl WindowsPlatformInner {
                         if let Err(_) = PostMessageW(
                             Some(self.dispatcher.platform_window_handle.as_raw()),
                             WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD as u32,
-                            WPARAM(self.validation_number),
-                            LPARAM(0),
+                            self.validation_number,
+                            0,
                         )
                         .ok()
                         {
@@ -1161,14 +1165,14 @@ impl WindowsPlatformInner {
     }
 
     fn handle_power_broadcast(&self, wparam: WPARAM) -> Option<isize> {
-        if wparam.0 as u32 == (PBT_APMRESUMEAUTOMATIC as u32) {
+        if wparam as u32 == (PBT_APMRESUMEAUTOMATIC as u32) {
             self.with_callback(|callbacks| &callbacks.system_wake, |callback| callback());
         }
         Some(1)
     }
 
     fn handle_device_lost(&self, lparam: LPARAM) -> Option<isize> {
-        let directx_devices = lparam.0 as *const DirectXDevices;
+        let directx_devices = lparam as *const DirectXDevices;
         let directx_devices = unsafe { &*directx_devices };
         self.state.directx_devices.replace(directx_devices.clone());
 
@@ -1259,7 +1263,7 @@ fn open_target(target: impl AsRef<OsStr>) -> Result<()> {
             SW_SHOWDEFAULT,
         )
     };
-    if ret.0 as isize <= 32 {
+    if ret as isize <= 32 {
         Err(anyhow::anyhow!(
             "Unable to open target: {}",
             std::io::Error::last_os_error()
@@ -1271,39 +1275,12 @@ fn open_target(target: impl AsRef<OsStr>) -> Result<()> {
 
 fn open_target_in_explorer(target: &Path) -> Result<()> {
     let dir = target.parent().context("No parent folder found")?;
-    let desktop = unsafe { SHGetDesktopFolder()? };
-
-    let mut dir_item = std::ptr::null_mut();
-    unsafe {
-        desktop
-            .ParseDisplayName(
-                HWND::default(),
-                None,
-                &HSTRING::from(dir),
-                None,
-                &mut dir_item,
-                std::ptr::null_mut(),
-            )
-            .ok()?;
-    }
-
-    let mut file_item = std::ptr::null_mut();
-    unsafe {
-        desktop
-            .ParseDisplayName(
-                HWND::default(),
-                None,
-                &HSTRING::from(target),
-                None,
-                &mut file_item,
-                std::ptr::null_mut(),
-            )
-            .ok()?;
-    }
-
-    let highlight = [file_item as *const _];
-    unsafe { SHOpenFolderAndSelectItems(dir_item as _, Some(&highlight), 0).ok() }.or_else(|err| {
-        if err.code().0 == ERROR_FILE_NOT_FOUND {
+    let item: LPITEMIDLIST = crate::com_output(|out| unsafe {
+        SHParseDisplayName(&HSTRING::from(target), None::<&IBindCtx>, out, 0, None)
+    })?;
+    let _free = gpui_util::defer(|| unsafe { CoTaskMemFree(item.cast()) });
+    unsafe { SHOpenFolderAndSelectItems(item, 0, None, 0).ok() }.or_else(|err| {
+        if err.code() == WIN32_ERROR(ERROR_FILE_NOT_FOUND as u32).to_hresult() {
             // On some systems, the above call mysteriously fails with "file not
             // found" even though the file is there.  In these cases, ShellExecute()
             // seems to work as a fallback (although it won't select the file).
@@ -1334,7 +1311,7 @@ fn file_open_dialog(
     }
 
     unsafe {
-        folder_dialog.SetOptions(dialog_options).ok()?;
+        folder_dialog.SetOptions(dialog_options as u32).ok()?;
 
         if let Some(prompt) = options.prompt {
             let prompt: &str = &prompt;
@@ -1350,7 +1327,7 @@ fn file_open_dialog(
     }
 
     let results = unsafe { folder_dialog.GetResults()? };
-    let file_count = unsafe { results.GetCount()? };
+    let file_count = crate::com_output(|out| unsafe { results.GetCount(out) })?;
     if file_count == 0 {
         return Ok(None);
     }
@@ -1358,8 +1335,7 @@ fn file_open_dialog(
     let mut paths = Vec::with_capacity(file_count as usize);
     for i in 0..file_count {
         let item = unsafe { results.GetItemAt(i)? };
-        let path = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH)?.to_string()? };
-        paths.push(PathBuf::from(path));
+        paths.push(shell_item_path(&item)?);
     }
 
     Ok(Some(paths))
@@ -1378,9 +1354,11 @@ fn set_dialog_folder(dialog: &IFileDialog, directory: &Path) -> Result<()> {
         return Ok(());
     };
     let full_path = dunce::simplified(&full_path);
-    let full_path_string = full_path.display().to_string();
-    let path_item: IShellItem =
-        unsafe { SHCreateItemFromParsingName(&HSTRING::from(full_path_string), None)? };
+    let path_item: IShellItem = unsafe {
+        crate::create_interface(|iid, out| {
+            SHCreateItemFromParsingName(&HSTRING::from(full_path), None, iid, out)
+        })?
+    };
     unsafe {
         dialog
             .SetFolder(&path_item)
@@ -1427,34 +1405,32 @@ fn file_save_dialog(
         }
     }
     let shell_item = unsafe { dialog.GetResult()? };
-    let file_path_string = unsafe {
-        let pwstr = shell_item.GetDisplayName(SIGDN_FILESYSPATH)?;
-        let string = pwstr.to_string()?;
-        CoTaskMemFree(pwstr.0 as _);
-        string
-    };
-    Ok(Some(PathBuf::from(file_path_string)))
+    Ok(Some(shell_item_path(&shell_item)?))
+}
+
+fn shell_item_path(item: &IShellItem) -> Result<PathBuf> {
+    let name = crate::com_output(|out| unsafe { item.GetDisplayName(SIGDN_FILESYSPATH, out) })?;
+    anyhow::ensure!(!name.is_null(), "Shell item returned no display name");
+    let _free = gpui_util::defer(|| unsafe { CoTaskMemFree(name.0.cast()) });
+    Ok(OsString::from_wide(unsafe { name.as_wide() }).into())
 }
 
 fn load_icon() -> Result<HICON> {
     let module = unsafe {
-        GetModuleHandleW(None)
-            .ok()
-            .context("unable to get module handle")?
+        crate::non_null_handle(GetModuleHandleW(None)).context("unable to get module handle")?
     };
     let handle = unsafe {
-        LoadImageW(
+        crate::non_null_handle(LoadImageW(
             Some(module),
             windows_core::PCWSTR(1 as _),
             IMAGE_ICON as u32,
             0,
             0,
             (LR_DEFAULTSIZE | LR_SHARED) as u32,
-        )
-        .ok()
+        ))
         .context("unable to load icon file")?
     };
-    Ok(HICON(handle.0))
+    Ok(handle.cast())
 }
 
 #[inline]
@@ -1536,12 +1512,12 @@ fn handle_gpu_device_lost(
     })?;
     log::info!("DirectX devices successfully recreated.");
 
-    let lparam = LPARAM(directx_devices as *const _ as _);
+    let lparam = directx_devices as *const _ as _;
     unsafe {
         SendMessageW(
             platform_window,
             WM_GPUI_GPU_DEVICE_LOST as u32,
-            WPARAM(validation_number),
+            validation_number,
             lparam,
         );
     }
@@ -1552,7 +1528,7 @@ fn handle_gpu_device_lost(
                 SendMessageW(
                     window.as_raw(),
                     WM_GPUI_GPU_DEVICE_LOST as u32,
-                    WPARAM(validation_number),
+                    validation_number,
                     lparam,
                 );
             }
@@ -1563,7 +1539,7 @@ fn handle_gpu_device_lost(
                 SendMessageW(
                     window.as_raw(),
                     WM_GPUI_FORCE_UPDATE_WINDOW as u32,
-                    WPARAM(validation_number),
+                    validation_number,
                     LPARAM::default(),
                 );
             }
@@ -1596,13 +1572,13 @@ unsafe extern "system" fn window_procedure(
 
 unsafe fn handle_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == (WM_NCCREATE as u32) {
-        let params = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
+        let params = unsafe { &*(lparam as *const CREATESTRUCTW) };
         let creation_context = params.lpCreateParams as *mut PlatformWindowCreateContext;
         let creation_context = unsafe { &mut *creation_context };
 
         let Some(main_sender) = creation_context.main_sender.take() else {
             creation_context.inner = Some(Err(anyhow!("missing main sender")));
-            return LRESULT(0);
+            return 0;
         };
         creation_context.dispatcher = Some(Arc::new(WindowsDispatcher::new(
             main_sender,
@@ -1619,7 +1595,7 @@ unsafe fn handle_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             Err(error) => {
                 creation_context.inner = Some(Err(error));
-                LRESULT(0)
+                0
             }
         };
     }
@@ -1668,6 +1644,18 @@ mod tests {
                 WindowsPlatform::new_with_renderer(headless, WindowsRendererOptions::default())?;
             assert!(platform.inner.state.directx_devices.get().is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn closing_a_window_that_was_never_registered_is_ignored() -> anyhow::Result<()> {
+        let platform = WindowsPlatform::new_with_renderer(true, WindowsRendererOptions::default())?;
+        // Window creation that fails after its HWND exists destroys the HWND unregistered.
+        assert!(
+            platform
+                .inner
+                .close_one_window(std::ptr::without_provenance_mut(1))
+        );
         Ok(())
     }
 

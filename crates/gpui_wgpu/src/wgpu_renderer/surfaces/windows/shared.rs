@@ -3,7 +3,8 @@ use super::bindings::Windows::Win32::{
     ID3D12Device, ID3D12Fence, ID3D12Resource,
 };
 use super::{
-    capture_size, capture_texture_descriptor, source_descriptor, validate_capture_descriptor,
+    capture_size, capture_texture_descriptor, source_descriptor, source_device_and_context,
+    validate_capture_descriptor,
 };
 use anyhow::{Context as _, Result};
 use windows_core::Interface as _;
@@ -38,10 +39,8 @@ impl SharedTexture {
         descriptor.CPUAccessFlags = 0;
         descriptor.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE as u32;
 
-        let source_device =
-            unsafe { source.GetDevice() }.context("getting capture D3D11 device")?;
-        let context: ID3D11DeviceContext4 = unsafe { source_device.GetImmediateContext() }
-            .context("getting capture D3D11 context")?
+        let (source_device, context) = source_device_and_context(source)?;
+        let context: ID3D11DeviceContext4 = context
             .cast()
             .context("D3D11 fence signaling is unavailable")?;
         let mut destination = None;
@@ -73,14 +72,14 @@ impl SharedTexture {
         let resource: IDXGIResource1 = destination
             .cast()
             .context("querying shared DXGI resource")?;
-        let resource_handle =
-            unsafe { resource.CreateSharedHandle(None, GENERIC_ALL as u32, None) }
-                .map(OwnedHandle)
-                .context("creating capture resource handle")?;
-        let fence_handle =
-            unsafe { d3d11_fence.CreateSharedHandle(None, GENERIC_ALL as u32, None) }
-                .map(OwnedHandle)
-                .context("creating capture fence handle")?;
+        let resource_handle = OwnedHandle::new(|out| unsafe {
+            resource.CreateSharedHandle(None, GENERIC_ALL as u32, None, out)
+        })
+        .context("creating capture resource handle")?;
+        let fence_handle = OwnedHandle::new(|out| unsafe {
+            d3d11_fence.CreateSharedHandle(None, GENERIC_ALL as u32, None, out)
+        })
+        .context("creating capture fence handle")?;
         let (d3d12_resource, d3d12_fence) =
             open_shared_resources(hal_device, &resource_handle, &fence_handle)?;
 
@@ -155,17 +154,10 @@ fn open_shared_resources(
     let raw_device: ID3D12Device = unsafe { std::mem::transmute(hal_device.raw_device().clone()) };
     let mut resource: Option<ID3D12Resource> = None;
     let mut fence: Option<ID3D12Fence> = None;
-    unsafe {
-        raw_device.OpenSharedHandle(
-            HANDLE(resource_handle.raw()),
-            std::ptr::addr_of_mut!(resource),
-        )
-    }
-    .context("opening capture texture on D3D12")?;
-    unsafe {
-        raw_device.OpenSharedHandle(HANDLE(fence_handle.raw()), std::ptr::addr_of_mut!(fence))
-    }
-    .context("opening capture fence on D3D12")?;
+    unsafe { raw_device.OpenSharedHandle(resource_handle.0, std::ptr::addr_of_mut!(resource)) }
+        .context("opening capture texture on D3D12")?;
+    unsafe { raw_device.OpenSharedHandle(fence_handle.0, std::ptr::addr_of_mut!(fence)) }
+        .context("opening capture fence on D3D12")?;
     Ok((
         resource.context("D3D12 returned no capture texture")?,
         fence.context("D3D12 returned no capture fence")?,
@@ -175,8 +167,11 @@ fn open_shared_resources(
 struct OwnedHandle(HANDLE);
 
 impl OwnedHandle {
-    fn raw(&self) -> *mut std::ffi::c_void {
-        self.0.0
+    fn new(create: impl FnOnce(*mut HANDLE) -> windows_core::HRESULT) -> Result<Self> {
+        let mut handle = std::ptr::null_mut();
+        create(&mut handle).ok()?;
+        anyhow::ensure!(!handle.is_null(), "Direct3D returned a null shared handle");
+        Ok(Self(handle))
     }
 }
 

@@ -156,7 +156,7 @@ mod windows_job {
     impl JobObject {
         pub(crate) fn new() -> Result<Self> {
             unsafe {
-                let handle = CreateJobObjectW(ptr::null(), ptr::null());
+                let handle = CreateJobObjectW(ptr::null_mut(), ptr::null());
                 if handle.is_null() {
                     return Err(io::Error::last_os_error()).context("failed to create job object");
                 }
@@ -167,7 +167,7 @@ mod windows_job {
                 check_bool(SetInformationJobObject(
                     job.0.as_raw_handle(),
                     JobObjectExtendedLimitInformation,
-                    &info as *const _ as *const _,
+                    (&raw mut info).cast(),
                     size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
                 ))
                 .context("failed to set job object limits")?;

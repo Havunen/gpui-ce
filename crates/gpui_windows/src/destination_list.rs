@@ -71,12 +71,12 @@ const PKEY_TITLE: PROPERTYKEY = PROPERTYKEY {
 fn create_destination_list() -> anyhow::Result<(ICustomDestinationList, Vec<SmallVec<[PathBuf; 2]>>)>
 {
     let list: ICustomDestinationList =
-        unsafe { CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER) }?;
+        unsafe { CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER as u32) }?;
 
     let mut slots = 0;
     let user_removed: IObjectArray = unsafe { list.BeginList(&mut slots) }?;
 
-    let count = unsafe { user_removed.GetCount() }?;
+    let count = crate::com_output(|out| unsafe { user_removed.GetCount(out) })?;
     if count == 0 {
         return Ok((list, Vec::new()));
     }
@@ -109,8 +109,11 @@ fn add_dock_menu(
     dock_menus: &[(SharedString, SharedString)],
 ) -> anyhow::Result<()> {
     unsafe {
-        let tasks: IObjectCollection =
-            CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+        let tasks: IObjectCollection = CoCreateInstance(
+            &EnumerableObjectCollection,
+            None,
+            CLSCTX_INPROC_SERVER as u32,
+        )?;
         for (idx, (name, description)) in dock_menus.iter().enumerate() {
             let argument = HSTRING::from(format!("--dock-action {}", idx));
             let description = HSTRING::from(description.as_str());
@@ -129,8 +132,11 @@ fn add_recent_folders(
     removed: &Vec<SmallVec<[PathBuf; 2]>>,
 ) -> anyhow::Result<()> {
     unsafe {
-        let tasks: IObjectCollection =
-            CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+        let tasks: IObjectCollection = CoCreateInstance(
+            &EnumerableObjectCollection,
+            None,
+            CLSCTX_INPROC_SERVER as u32,
+        )?;
 
         for folder_path in entries.iter().filter(|path| !removed.contains(path)) {
             let argument = HSTRING::from(
@@ -170,7 +176,7 @@ fn add_recent_folders(
                 .ok()?;
         }
 
-        if tasks.GetCount().unwrap_or(0) > 0 {
+        if crate::com_output(|out| tasks.GetCount(out)).unwrap_or(0) > 0 {
             list.AppendCategory(&HSTRING::from("Recent Folders"), &tasks)
                 .ok()?;
         }
@@ -185,7 +191,7 @@ fn create_shell_link(
     display: &str,
 ) -> anyhow::Result<IShellLinkW> {
     unsafe {
-        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER as u32)?;
         let exe_path = HSTRING::from(std::env::current_exe()?.as_os_str());
         link.SetPath(&exe_path).ok()?;
         link.SetArguments(&argument).ok()?;
@@ -197,9 +203,7 @@ fn create_shell_link(
         // SetValue copies the string before this borrowed buffer is dropped.
         let mut title_text: Vec<u16> = display.encode_utf16().chain(Some(0)).collect();
         let mut title = PROPVARIANT::default();
-        (*title.Anonymous.Anonymous).vt = crate::bindings::Windows::Win32::VARTYPE(
-            crate::bindings::Windows::Win32::VT_LPWSTR as u16,
-        );
+        (*title.Anonymous.Anonymous).vt = crate::bindings::Windows::Win32::VT_LPWSTR as u16;
         (*title.Anonymous.Anonymous).Anonymous.pwszVal = PWSTR(title_text.as_mut_ptr());
         store.SetValue(&PKEY_TITLE, &title).ok()?;
         store.Commit().ok()?;

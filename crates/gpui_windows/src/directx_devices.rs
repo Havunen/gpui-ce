@@ -206,6 +206,7 @@ fn get_device(
     } else {
         D3D11_CREATE_DEVICE_BGRA_SUPPORT
     };
+    let feature_levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
     unsafe {
         D3D11CreateDevice(
             adapter,
@@ -215,7 +216,8 @@ fn get_device(
             // The generated shader corpus is Shader Model 5.0. Restrict device creation to
             // feature levels that can execute it instead of accepting FL10.1 and failing later
             // while constructing the renderer's first pipeline.
-            Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+            Some(feature_levels.as_ptr()),
+            feature_levels.len() as u32,
             D3D11_SDK_VERSION as u32,
             Some(&mut device),
             feature_level,

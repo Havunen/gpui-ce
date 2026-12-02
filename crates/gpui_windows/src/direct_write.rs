@@ -53,6 +53,15 @@ struct FontDataOwner {
     _data: FontDataBlob<u8>,
 }
 
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<FontDataOwner>();
+};
+
+pub(crate) fn create_dwrite_factory() -> windows_core::Result<IDWriteFactory5> {
+    unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IDWriteFactory5::IID) }?.cast()
+}
+
 pub(crate) fn new_text_system() -> Result<Arc<dyn PlatformTextSystem>> {
     Ok(Arc::new(
         ParleyTextSystem::new(DirectWriteGlyphRasterizer::new()?)
@@ -199,8 +208,7 @@ pub(crate) enum DirectWriteRasterError {
 
 impl DirectWriteGlyphRasterizer {
     fn new() -> Result<Self> {
-        let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
-            .context("creating the DirectWrite factory")?;
+        let factory = create_dwrite_factory().context("creating the DirectWrite factory")?;
         let variable_factory = factory.cast().ok();
         let in_memory_loader = unsafe { factory.CreateInMemoryFontFileLoader() }
             .context("creating the DirectWrite in-memory font loader")?;
@@ -529,15 +537,19 @@ impl DirectWriteGlyphRasterizer {
             bottom: glyph_bounds.origin.y.0 + glyph_bounds.size.height.0,
         };
 
-        while unsafe { enumerator.MoveNext()? }.as_bool() {
-            let color_run = unsafe { &*enumerator.GetCurrentRun()? };
+        while unsafe { crate::com_output(|out| enumerator.MoveNext(out))? }.as_bool() {
+            let color_run = unsafe {
+                crate::com_output(|out| enumerator.GetCurrentRun(out))?
+                    .as_ref()
+                    .ok_or_else(|| windows_core::Error::from_hresult(E_POINTER))?
+            };
             ensure!(
                 color_run.glyphImageFormat
                     & (DWRITE_GLYPH_IMAGE_FORMATS_TRUETYPE | DWRITE_GLYPH_IMAGE_FORMATS_CFF)
                     != 0,
                 "DirectWrite returned an unsupported color layer format"
             );
-            let layer = &color_run.Base;
+            let layer = &color_run.base;
             let analysis = unsafe {
                 self.factory.CreateGlyphRunAnalysis(
                     &layer.glyphRun,
@@ -550,8 +562,11 @@ impl DirectWriteGlyphRasterizer {
                     layer.baselineOriginY,
                 )?
             };
-            let layer_bounds =
-                unsafe { analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1)? };
+            let layer_bounds = unsafe {
+                crate::com_output(|out| {
+                    analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, out)
+                })?
+            };
 
             let previous_bounds = ink_bounds;
 
@@ -564,12 +579,13 @@ impl DirectWriteGlyphRasterizer {
             return Ok(RasterizedGlyph::empty(format));
         }
 
-        let wic: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER as u32)?
+        };
         let foreground = raster_foreground(params.raster_style);
 
         rasterize_color_bitmap(&wic, params.raster_style, ink_bounds, |target| {
-            let brush = unsafe { target.CreateSolidColorBrush(&D2D_COLOR_F::default(), None)? };
+            let brush = unsafe { target.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)? };
 
             // MoveNext invalidates native layer pointers, so enumerate again for drawing.
             let enumerator = self.translate_color_glyph(params)?;
@@ -587,18 +603,22 @@ impl DirectWriteGlyphRasterizer {
                 );
             }
 
-            while unsafe { enumerator.MoveNext()? }.as_bool() {
-                let color_run = unsafe { &*enumerator.GetCurrentRun()? };
-                let layer = &color_run.Base;
+            while unsafe { crate::com_output(|out| enumerator.MoveNext(out))? }.as_bool() {
+                let color_run = unsafe {
+                    crate::com_output(|out| enumerator.GetCurrentRun(out))?
+                        .as_ref()
+                        .ok_or_else(|| windows_core::Error::from_hresult(E_POINTER))?
+                };
+                let layer = &color_run.base;
                 let color = if layer.paletteIndex == 0xffff {
-                    D2D_COLOR_F {
+                    D2D1_COLOR_F {
                         r: foreground.red as f32 / 255.0,
                         g: foreground.green as f32 / 255.0,
                         b: foreground.blue as f32 / 255.0,
                         a: 1.0,
                     }
                 } else {
-                    D2D_COLOR_F {
+                    D2D1_COLOR_F {
                         r: layer.runColor.r,
                         g: layer.runColor.g,
                         b: layer.runColor.b,
@@ -702,7 +722,9 @@ impl GlyphRasterizer for DirectWriteGlyphRasterizer {
         } else {
             DWRITE_TEXTURE_ALIASED_1x1
         };
-        let native_bounds = unsafe { glyph_analysis.GetAlphaTextureBounds(texture_type)? };
+        let native_bounds = unsafe {
+            crate::com_output(|out| glyph_analysis.GetAlphaTextureBounds(texture_type, out))?
+        };
 
         self.rasterize_glyph(params, &glyph_analysis, texture_type, native_bounds)
     }
@@ -756,7 +778,8 @@ impl NativeFace {
                     file,
                     face.face_index,
                     simulations,
-                    &variations,
+                    variations.as_ptr(),
+                    variations.len().try_into()?,
                 )
             }?;
             let variable_face = unsafe { reference.CreateFontFace() }?;
@@ -818,8 +841,11 @@ pub(crate) fn rasterize_color_bitmap(
         )?
     };
 
-    let factory: ID2D1Factory =
-        unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+    let factory: ID2D1Factory = unsafe {
+        crate::create_interface(|iid, out| {
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, iid, None, out)
+        })?
+    };
 
     let properties = D2D1_RENDER_TARGET_PROPERTIES {
         r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -841,7 +867,7 @@ pub(crate) fn rasterize_color_bitmap(
         ));
 
         target.BeginDraw();
-        target.Clear(Some(&D2D_COLOR_F::default()));
+        target.Clear(Some(&D2D1_COLOR_F::default()));
     }
 
     let draw_result = draw(&target);
@@ -1488,8 +1514,9 @@ mod tests {
     #[test]
     fn native_color_target_failure_uses_monochrome_foreground() -> Result<()> {
         let _apartment = ColorRasterApartment::new()?;
-        let wic: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER as u32)?
+        };
         let (system, font_id) = color_test_system()?;
         let glyph_id = system.glyph_for_char(font_id, 'B').unwrap();
         let params = raster_params(&*system, font_id, glyph_id, Color, rgba(0xe0201080));
@@ -1650,8 +1677,11 @@ mod tests {
         } else {
             let glyph_analysis = rasterizer.create_glyph_run_analysis(params)?;
 
-            let base_bounds =
-                unsafe { glyph_analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1)? };
+            let base_bounds = unsafe {
+                crate::com_output(|out| {
+                    glyph_analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, out)
+                })?
+            };
 
             if character == ' ' {
                 assert_eq!(base_bounds.right, base_bounds.left);

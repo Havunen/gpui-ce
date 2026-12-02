@@ -7,11 +7,11 @@ use std::{
 };
 
 use crate::bindings::Windows::Win32::{
-    CloseThreadpoolTimer, CreateThreadpoolTimer, FILETIME, GetCurrentThread, LPARAM,
-    PTP_CALLBACK_INSTANCE, PTP_TIMER, PostMessageW, SetThreadPriority, SetThreadpoolTimer,
-    THREAD_PRIORITY_TIME_CRITICAL, TP_CALLBACK_ENVIRON_V3, TP_CALLBACK_PRIORITY,
-    TP_CALLBACK_PRIORITY_HIGH, TP_CALLBACK_PRIORITY_LOW, TP_CALLBACK_PRIORITY_NORMAL,
-    TrySubmitThreadpoolCallback, WPARAM, timeBeginPeriod, timeEndPeriod,
+    CloseThreadpoolTimer, CreateThreadpoolTimer, FILETIME, GetCurrentThread, PTP_CALLBACK_INSTANCE,
+    PTP_TIMER, PostMessageW, SetThreadPriority, SetThreadpoolTimer, THREAD_PRIORITY_TIME_CRITICAL,
+    TP_CALLBACK_ENVIRON_V3, TP_CALLBACK_PRIORITY, TP_CALLBACK_PRIORITY_HIGH,
+    TP_CALLBACK_PRIORITY_LOW, TP_CALLBACK_PRIORITY_NORMAL, TrySubmitThreadpoolCallback,
+    timeBeginPeriod, timeEndPeriod,
 };
 use anyhow::Context;
 use gpui_util::ResultExt;
@@ -54,8 +54,8 @@ impl WindowsDispatcher {
     }
 
     fn dispatch_on_threadpool(&self, priority: TP_CALLBACK_PRIORITY, runnable: RunnableVariant) {
-        let environ = TP_CALLBACK_ENVIRON_V3 {
-            Version: crate::bindings::Windows::Win32::TP_VERSION(3),
+        let mut environ = TP_CALLBACK_ENVIRON_V3 {
+            Version: 3,
             CallbackPriority: priority,
             Size: size_of::<TP_CALLBACK_ENVIRON_V3>() as u32,
             ..Default::default()
@@ -67,7 +67,7 @@ impl WindowsDispatcher {
         let context = runnable.into_raw().as_ptr() as *mut c_void;
 
         unsafe {
-            TrySubmitThreadpoolCallback(Some(run_work_callback), Some(context), Some(&environ))
+            TrySubmitThreadpoolCallback(Some(run_work_callback), Some(context), Some(&mut environ))
                 .ok()
                 .log_err();
         }
@@ -82,11 +82,11 @@ impl WindowsDispatcher {
                 // Negative FILETIME expresses a relative delay in 100ns ticks
                 let ticks = (duration.as_nanos() / 100).min(i64::MAX as u128) as i64;
                 let due = (-ticks) as u64;
-                let due_time = FILETIME {
+                let mut due_time = FILETIME {
                     dwLowDateTime: due as u32,
                     dwHighDateTime: (due >> 32) as u32,
                 };
-                SetThreadpoolTimer(timer, Some(&due_time), 0, None);
+                SetThreadpoolTimer(timer, Some(&mut due_time), 0, None);
             }
         }
     }
@@ -143,8 +143,8 @@ impl PlatformDispatcher for WindowsDispatcher {
                         PostMessageW(
                             Some(self.platform_window_handle.as_raw()),
                             WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD as u32,
-                            WPARAM(self.validation_number),
-                            LPARAM(0),
+                            self.validation_number,
+                            0,
                         )
                         .ok()
                         .log_err();

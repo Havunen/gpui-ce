@@ -18,6 +18,9 @@ use smallvec::SmallVec;
 use windows_core::*;
 
 use crate::direct_manipulation::DirectManipulationHandler;
+use crate::ui_callback::{CallbackSlots, Registration, UiCallback};
+
+thread_local! { static DROP_TARGETS: CallbackSlots<WindowsWindowInner> = Default::default(); }
 use crate::*;
 use gpui::*;
 
@@ -91,6 +94,8 @@ pub struct WindowsWindowState {
 pub(crate) struct WindowsWindowInner {
     hwnd: HWND,
     drop_target_helper: IDropTargetHelper,
+    drop_target: Cell<Option<Registration<WindowsWindowInner>>>,
+    pub(crate) destroyed: Cell<bool>,
     pub(crate) state: WindowsWindowState,
     system_settings: WindowsSystemSettings,
     pub(crate) handle: AnyWindowHandle,
@@ -273,6 +278,8 @@ impl WindowsWindowInner {
         Ok(Rc::new(Self {
             hwnd,
             drop_target_helper: context.drop_target_helper.clone(),
+            drop_target: Cell::new(None),
+            destroyed: Cell::new(false),
             state,
             handle: context.handle,
             hide_title_bar: context.hide_title_bar,
@@ -453,7 +460,7 @@ impl WindowsWindow {
         register_window_class(icon);
         let parent_hwnd = if params.kind == WindowKind::Dialog {
             let parent_window = unsafe { GetActiveWindow() };
-            if parent_window.is_invalid() {
+            if parent_window.is_null() {
                 None
             } else {
                 // Disable the parent window to make this dialog modal
@@ -538,7 +545,7 @@ impl WindowsWindow {
             parent_hwnd,
         };
         let creation_result = unsafe {
-            CreateWindowExW(
+            crate::non_null_handle(CreateWindowExW(
                 dwexstyle as u32,
                 WINDOW_CLASS_NAME,
                 &window_name,
@@ -550,18 +557,17 @@ impl WindowsWindow {
                 parent_hwnd,
                 None,
                 Some(hinstance),
-                Some(&context as *const _ as *const _),
-            )
-            .ok()
+                Some((&raw mut context).cast()),
+            ))
         };
 
         // Failure to create a `WindowsWindowState` can cause window creation to fail,
         // so check the inner result first.
         let this = context.inner.take().transpose()?;
         let hwnd = creation_result?;
-        let this = this.unwrap();
+        let this = Self(this.unwrap());
 
-        register_drag_drop(&this)?;
+        register_drag_drop(&this.0)?;
         set_non_rude_hwnd(hwnd, true);
         configure_dwm_dark_mode(hwnd, appearance);
         this.state.border_offset.update(hwnd)?;
@@ -580,14 +586,14 @@ impl WindowsWindow {
             }));
         }
 
-        Ok(Self(this))
+        Ok(this)
     }
 }
 
 impl rwh::HasWindowHandle for WindowsWindow {
     fn window_handle(&self) -> std::result::Result<rwh::WindowHandle<'_>, rwh::HandleError> {
         let raw = rwh::Win32WindowHandle::new(unsafe {
-            NonZeroIsize::new_unchecked(self.0.hwnd.0 as isize)
+            NonZeroIsize::new_unchecked(self.0.hwnd as isize)
         })
         .into();
         Ok(unsafe { rwh::WindowHandle::borrow_raw(raw) })
@@ -607,10 +613,10 @@ impl Drop for WindowsWindow {
         self.0
             .executor
             .spawn(async move {
-                let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).ok().log_err();
-                    DestroyWindow(handle).ok().log_err();
+                // WM_CLOSE can destroy the HWND before this queued task runs.
+                if !this.destroyed.get() {
+                    this.revoke_drag_drop();
+                    unsafe { DestroyWindow(this.hwnd).ok().log_err() };
                 }
             })
             .detach();
@@ -777,8 +783,14 @@ impl PlatformWindow for WindowsWindow {
         let win_held = [VK_LWIN, VK_RWIN]
             .into_iter()
             .any(|key| unsafe { GetAsyncKeyState(key) } < 0);
-        let inputs = character_palette_inputs(&held_modifiers, win_held);
-        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        let mut inputs = character_palette_inputs(&held_modifiers, win_held);
+        let sent = unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_mut_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            )
+        };
         if sent as usize != inputs.len() {
             // A partial send must not leave our synthetic Win/period keys down
             // or leave the caller's modifiers released.
@@ -791,7 +803,13 @@ impl PlatformWindow for WindowsWindow {
                     .iter()
                     .map(|&key| character_palette_key(key, false)),
             );
-            unsafe { SendInput(&cleanup, std::mem::size_of::<INPUT>() as i32) };
+            unsafe {
+                SendInput(
+                    cleanup.len() as u32,
+                    cleanup.as_mut_ptr(),
+                    std::mem::size_of::<INPUT>() as i32,
+                )
+            };
             log::warn!("Failed to open the Windows character palette: sent {sent} input events");
         }
     }
@@ -898,8 +916,8 @@ impl PlatformWindow for WindowsWindow {
                         ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
                     }
 
-                    SetActiveWindow(hwnd).ok().ok();
-                    SetFocus(Some(hwnd)).ok().ok();
+                    SetActiveWindow(hwnd);
+                    SetFocus(Some(hwnd));
                 }
 
                 // premium ragebait by windows, this is needed because the window
@@ -907,7 +925,7 @@ impl PlatformWindow for WindowsWindow {
                 // so let's just simulate user input as that seems to be the most reliable way
                 // some more info: https://gist.github.com/Aetopia/1581b40f00cc0cadc93a0e8ccb65dc8c
                 // bonus: this bug also doesn't manifest if you have vs attached to the process
-                let inputs = [
+                let mut inputs = [
                     INPUT {
                         r#type: (INPUT_KEYBOARD as u32),
                         Anonymous: INPUT_0 {
@@ -929,7 +947,13 @@ impl PlatformWindow for WindowsWindow {
                         },
                     },
                 ];
-                unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+                unsafe {
+                    SendInput(
+                        inputs.len() as u32,
+                        inputs.as_mut_ptr(),
+                        std::mem::size_of::<INPUT>() as i32,
+                    )
+                };
 
                 // todo(windows)
                 // crate `windows 0.56` reports true as Err
@@ -948,14 +972,14 @@ impl PlatformWindow for WindowsWindow {
         self.0
             .executor
             .spawn(async move {
-                let info = FLASHWINFO {
+                let mut info = FLASHWINFO {
                     cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
                     hwnd,
                     dwFlags: (FLASHW_ALL as u32),
                     uCount: 1,
                     dwTimeout: 0,
                 };
-                unsafe { FlashWindowEx(&info).ok().log_err() };
+                unsafe { FlashWindowEx(&mut info).ok().log_err() };
             })
             .detach();
     }
@@ -1094,8 +1118,8 @@ impl PlatformWindow for WindowsWindow {
             PostMessageW(
                 Some(self.0.hwnd),
                 WM_NCLBUTTONDOWN as u32,
-                WPARAM(HTCAPTION as usize),
-                LPARAM(&points as *const _ as isize),
+                HTCAPTION as usize,
+                &points as *const _ as isize,
             )
             .ok()
         };
@@ -1229,7 +1253,7 @@ impl PlatformWindow for WindowsWindow {
         let is_focused = unsafe { GetForegroundWindow() } == self.0.hwnd;
 
         let adapter = accesskit_windows::Adapter::new(
-            accesskit_windows::HWND(self.0.hwnd.0),
+            accesskit_windows::HWND(self.0.hwnd.cast()),
             is_focused,
             action_handler,
         );
@@ -1288,14 +1312,21 @@ impl accesskit::ActionHandler for A11yActionHandler {
     }
 }
 
-#[implement(IDropTarget)]
-struct WindowsDragDropHandler(pub Rc<WindowsWindowInner>);
+#[implement(IDropTarget, Agile = false)]
+struct WindowsDragDropHandler(UiCallback<WindowsWindowInner>);
 
-impl WindowsDragDropHandler {
+impl WindowsWindowInner {
+    pub(crate) fn revoke_drag_drop(&self) {
+        if let Some(registration) = self.drop_target.take() {
+            drop(registration);
+            unsafe { RevokeDragDrop(self.hwnd).ok().log_err() };
+        }
+    }
+
     fn handle_drag_drop(&self, input: PlatformInput) {
-        if let Some(mut func) = self.0.state.callbacks.input.take() {
+        if let Some(mut func) = self.state.callbacks.input.take() {
             func(input);
-            self.0.state.callbacks.input.set(Some(func));
+            self.state.callbacks.input.set(Some(func));
         }
     }
 }
@@ -1308,53 +1339,69 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         _grfkeystate: u32,
         pt: &POINTL,
         pdweffect: *mut u32,
-    ) -> windows_core::Result<()> {
-        unsafe {
-            let idata_obj = pdataobj.ok()?;
-            let config = FORMATETC {
-                cfFormat: crate::bindings::Windows::Win32::CLIPFORMAT(CF_HDROP as _),
-                ptd: std::ptr::null_mut() as _,
-                dwAspect: (DVASPECT_CONTENT as u32),
-                lindex: -1,
-                tymed: TYMED_HGLOBAL as _,
-            };
-            let cursor_position = POINT { x: pt.x, y: pt.y };
-            if idata_obj.QueryGetData(&config as _) == S_OK {
-                *pdweffect = drop_effect(*pdweffect);
-                let Some(mut idata) = idata_obj.GetData(&config as _).log_err() else {
-                    return Ok(());
-                };
-                if idata.Anonymous.hGlobal.is_invalid() {
-                    return Ok(());
+    ) -> windows_core::HRESULT {
+        self.0
+            .get()
+            .and_then(|window| {
+                if pdweffect.is_null() {
+                    return Err(E_POINTER.into());
                 }
-                let hdrop = HDROP(idata.Anonymous.hGlobal.0);
-                let mut paths = SmallVec::<[PathBuf; 2]>::new();
-                with_file_names(hdrop, |file_name| paths.push(PathBuf::from(file_name)));
-                ReleaseStgMedium(&mut idata);
-                let mut cursor_position = cursor_position;
-                ScreenToClient(self.0.hwnd, &mut cursor_position)
-                    .ok()
-                    .log_err();
-                let scale_factor = self.0.state.scale_factor.get();
-                let input = PlatformInput::FileDrop(FileDropEvent::Entered {
-                    position: logical_point(
-                        cursor_position.x as f32,
-                        cursor_position.y as f32,
-                        scale_factor,
-                    ),
-                    paths: ExternalPaths(paths),
-                });
-                self.handle_drag_drop(input);
-            } else {
-                *pdweffect = DROPEFFECT_NONE as u32;
-            }
-            self.0
-                .drop_target_helper
-                .DragEnter(self.0.hwnd, idata_obj, &cursor_position, *pdweffect)
-                .ok()
-                .log_err();
-        }
-        Ok(())
+                unsafe {
+                    let idata_obj = pdataobj.ok()?;
+                    let mut config = FORMATETC {
+                        cfFormat: CF_HDROP as _,
+                        ptd: std::ptr::null_mut() as _,
+                        dwAspect: (DVASPECT_CONTENT as u32),
+                        lindex: -1,
+                        tymed: TYMED_HGLOBAL as _,
+                    };
+                    let cursor_position = POINT { x: pt.x, y: pt.y };
+                    if idata_obj.QueryGetData(Some(&mut config)) == S_OK {
+                        *pdweffect = drop_effect(*pdweffect);
+                        let mut idata = STGMEDIUM::default();
+                        if idata_obj
+                            .GetData(&config, &mut idata)
+                            .ok()
+                            .log_err()
+                            .is_none()
+                        {
+                            return Ok(());
+                        };
+                        if idata.tymed != TYMED_HGLOBAL as u32 || idata.Anonymous.hGlobal.is_null()
+                        {
+                            ReleaseStgMedium(&mut idata);
+                            return Ok(());
+                        }
+                        let hdrop = idata.Anonymous.hGlobal.cast();
+                        let mut paths = SmallVec::<[PathBuf; 2]>::new();
+                        with_file_names(hdrop, |file_name| paths.push(PathBuf::from(file_name)));
+                        ReleaseStgMedium(&mut idata);
+                        let mut cursor_position = cursor_position;
+                        ScreenToClient(window.hwnd, &mut cursor_position)
+                            .ok()
+                            .log_err();
+                        let scale_factor = window.state.scale_factor.get();
+                        let input = PlatformInput::FileDrop(FileDropEvent::Entered {
+                            position: logical_point(
+                                cursor_position.x as f32,
+                                cursor_position.y as f32,
+                                scale_factor,
+                            ),
+                            paths: ExternalPaths(paths),
+                        });
+                        window.handle_drag_drop(input);
+                    } else {
+                        *pdweffect = DROPEFFECT_NONE as u32;
+                    }
+                    window
+                        .drop_target_helper
+                        .DragEnter(window.hwnd, idata_obj, &cursor_position, *pdweffect)
+                        .ok()
+                        .log_err();
+                }
+                Ok(())
+            })
+            .into()
     }
 
     fn DragOver(
@@ -1362,40 +1409,53 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         _grfkeystate: u32,
         pt: &POINTL,
         pdweffect: *mut u32,
-    ) -> windows_core::Result<()> {
-        let mut cursor_position = POINT { x: pt.x, y: pt.y };
-        unsafe {
-            *pdweffect = drop_effect(*pdweffect);
-            self.0
-                .drop_target_helper
-                .DragOver(&cursor_position, *pdweffect)
-                .ok()
-                .log_err();
-            ScreenToClient(self.0.hwnd, &mut cursor_position)
-                .ok()
-                .log_err();
-        }
-        let scale_factor = self.0.state.scale_factor.get();
-        let input = PlatformInput::FileDrop(FileDropEvent::Pending {
-            position: logical_point(
-                cursor_position.x as f32,
-                cursor_position.y as f32,
-                scale_factor,
-            ),
-        });
-        self.handle_drag_drop(input);
+    ) -> windows_core::HRESULT {
+        self.0
+            .get()
+            .and_then(|window| {
+                if pdweffect.is_null() {
+                    return Err(E_POINTER.into());
+                }
+                let mut cursor_position = POINT { x: pt.x, y: pt.y };
+                unsafe {
+                    *pdweffect = drop_effect(*pdweffect);
+                    window
+                        .drop_target_helper
+                        .DragOver(&cursor_position, *pdweffect)
+                        .ok()
+                        .log_err();
+                    ScreenToClient(window.hwnd, &mut cursor_position)
+                        .ok()
+                        .log_err();
+                }
+                let scale_factor = window.state.scale_factor.get();
+                let input = PlatformInput::FileDrop(FileDropEvent::Pending {
+                    position: logical_point(
+                        cursor_position.x as f32,
+                        cursor_position.y as f32,
+                        scale_factor,
+                    ),
+                });
+                window.handle_drag_drop(input);
 
-        Ok(())
+                Ok(())
+            })
+            .into()
     }
 
-    fn DragLeave(&self) -> windows_core::Result<()> {
-        unsafe {
-            self.0.drop_target_helper.DragLeave().ok().log_err();
-        }
-        let input = PlatformInput::FileDrop(FileDropEvent::Exited);
-        self.handle_drag_drop(input);
+    fn DragLeave(&self) -> windows_core::HRESULT {
+        self.0
+            .get()
+            .and_then(|window| {
+                unsafe {
+                    window.drop_target_helper.DragLeave().ok().log_err();
+                }
+                let input = PlatformInput::FileDrop(FileDropEvent::Exited);
+                window.handle_drag_drop(input);
 
-        Ok(())
+                Ok(())
+            })
+            .into()
     }
 
     fn Drop(
@@ -1404,38 +1464,46 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         _grfkeystate: u32,
         pt: &POINTL,
         pdweffect: *mut u32,
-    ) -> windows_core::Result<()> {
-        let idata_obj = pdataobj.ok()?;
-        let mut cursor_position = POINT { x: pt.x, y: pt.y };
-        let operation = if drop_effect(unsafe { *pdweffect }) == DROPEFFECT_MOVE as u32 {
-            gpui::FileTransferOperation::Move
-        } else {
-            gpui::FileTransferOperation::Copy
-        };
-        let transfer = crate::file_transfer::capture_drop(idata_obj, operation);
-        unsafe {
-            *pdweffect = DROPEFFECT_COPY as u32;
-            self.0
-                .drop_target_helper
-                .Drop(idata_obj, &cursor_position, *pdweffect)
-                .ok()
-                .log_err();
-            ScreenToClient(self.0.hwnd, &mut cursor_position)
-                .ok()
-                .log_err();
-        }
-        let scale_factor = self.0.state.scale_factor.get();
-        let input = PlatformInput::FileDrop(FileDropEvent::SubmitWithTransfer {
-            position: logical_point(
-                cursor_position.x as f32,
-                cursor_position.y as f32,
-                scale_factor,
-            ),
-            transfer,
-        });
-        self.handle_drag_drop(input);
+    ) -> windows_core::HRESULT {
+        self.0
+            .get()
+            .and_then(|window| {
+                if pdweffect.is_null() {
+                    return Err(E_POINTER.into());
+                }
+                let idata_obj = pdataobj.ok()?;
+                let mut cursor_position = POINT { x: pt.x, y: pt.y };
+                let operation = if drop_effect(unsafe { *pdweffect }) == DROPEFFECT_MOVE as u32 {
+                    gpui::FileTransferOperation::Move
+                } else {
+                    gpui::FileTransferOperation::Copy
+                };
+                let transfer = crate::file_transfer::capture_drop(idata_obj, operation);
+                unsafe {
+                    *pdweffect = DROPEFFECT_COPY as u32;
+                    window
+                        .drop_target_helper
+                        .Drop(idata_obj, &cursor_position, *pdweffect)
+                        .ok()
+                        .log_err();
+                    ScreenToClient(window.hwnd, &mut cursor_position)
+                        .ok()
+                        .log_err();
+                }
+                let scale_factor = window.state.scale_factor.get();
+                let input = PlatformInput::FileDrop(FileDropEvent::SubmitWithTransfer {
+                    position: logical_point(
+                        cursor_position.x as f32,
+                        cursor_position.y as f32,
+                        scale_factor,
+                    ),
+                    transfer,
+                });
+                window.handle_drag_drop(input);
 
-        Ok(())
+                Ok(())
+            })
+            .into()
     }
 }
 
@@ -1594,7 +1662,7 @@ fn register_window_class(icon_handle: HICON) {
             lpszClassName: PCWSTR(WINDOW_CLASS_NAME.as_ptr()),
             style: ((CS_HREDRAW | CS_VREDRAW) as u32),
             hInstance: get_module_handle(),
-            hbrBackground: unsafe { CreateSolidBrush(COLORREF(0x00000000)) },
+            hbrBackground: unsafe { CreateSolidBrush(0x00000000) },
             ..Default::default()
         };
         unsafe { RegisterClassW(&wc) };
@@ -1614,7 +1682,7 @@ unsafe extern "system" fn window_procedure(
 
 unsafe fn handle_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == (WM_NCCREATE as u32) {
-        let window_params = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
+        let window_params = unsafe { &*(lparam as *const CREATESTRUCTW) };
         let window_creation_context = window_params.lpCreateParams as *mut WindowCreateContext;
         let window_creation_context = unsafe { &mut *window_creation_context };
         return match WindowsWindowInner::new(window_creation_context, hwnd, window_params) {
@@ -1626,7 +1694,7 @@ unsafe fn handle_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             Err(error) => {
                 window_creation_context.inner = Some(Err(error));
-                LRESULT(0)
+                0
             }
         };
     }
@@ -1651,7 +1719,7 @@ unsafe fn handle_window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 }
 
 pub(crate) fn window_from_hwnd(hwnd: HWND) -> Option<Rc<WindowsWindowInner>> {
-    if hwnd.is_invalid() {
+    if hwnd.is_null() {
         return None;
     }
 
@@ -1682,7 +1750,8 @@ fn get_module_handle() -> HMODULE {
 
 fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
     let window_handle = window.hwnd;
-    let handler = WindowsDragDropHandler(window.clone());
+    let registration = Registration::new(&DROP_TARGETS, window);
+    let handler = WindowsDragDropHandler(registration.callback());
     // The lifetime of `IDropTarget` is handled by Windows, it won't release until
     // we call `RevokeDragDrop`.
     // So, it's safe to drop it here.
@@ -1692,6 +1761,7 @@ fn register_drag_drop(window: &Rc<WindowsWindowInner>) -> Result<()> {
             .ok()
             .context("unable to register drag-drop event")?;
     }
+    window.drop_target.set(Some(registration));
     Ok(())
 }
 
@@ -1800,8 +1870,7 @@ fn set_window_composition_attribute(hwnd: HWND, color: Option<Color>, state: u32
         type SetWindowCompositionAttributeType =
             unsafe extern "system" fn(HWND, *mut WINDOWCOMPOSITIONATTRIBDATA) -> BOOL;
         let module_name = PCSTR::from_raw(c"user32.dll".as_ptr() as *const u8);
-        if let Some(user32) = GetModuleHandleA(module_name)
-            .ok()
+        if let Some(user32) = crate::non_null_handle(GetModuleHandleA(module_name))
             .context("Unable to get user32.dll handle")
             .log_err()
         {
@@ -1841,9 +1910,9 @@ fn set_window_composition_attribute(hwnd: HWND, color: Option<Color>, state: u32
 // https://devblogs.microsoft.com/oldnewthing/20250522-00/?p=111211
 fn set_non_rude_hwnd(hwnd: HWND, non_rude: bool) {
     if non_rude {
-        unsafe { SetPropW(hwnd, w!("NonRudeHWND"), Some(HANDLE(1 as _))).ok() }.log_err();
+        unsafe { SetPropW(hwnd, w!("NonRudeHWND"), Some(1 as _)).ok() }.log_err();
     } else {
-        unsafe { RemovePropW(hwnd, w!("NonRudeHWND")).ok() }.log_err();
+        unsafe { crate::non_null_handle(RemovePropW(hwnd, w!("NonRudeHWND"))) }.log_err();
     }
 }
 

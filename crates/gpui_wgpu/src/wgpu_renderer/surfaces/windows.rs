@@ -1,11 +1,13 @@
 use super::*;
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use collections::FxHashMap;
 use windows_core::Interface as _;
 
 #[path = "windows/bindings.rs"]
 mod bindings;
-use bindings::Windows::Win32::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
+use bindings::Windows::Win32::{
+    D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+};
 
 #[path = "windows/shared.rs"]
 mod shared;
@@ -211,6 +213,17 @@ impl From<UploadedTexture> for CaptureBackend {
     fn from(value: UploadedTexture) -> Self {
         Self::Uploaded(value)
     }
+}
+
+fn source_device_and_context(
+    source: &ID3D11Texture2D,
+) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let mut device = None;
+    unsafe { source.GetDevice(&mut device) };
+    let device = device.context("getting capture D3D11 device")?;
+    let mut context = None;
+    unsafe { device.GetImmediateContext(&mut context) };
+    Ok((device, context.context("getting capture D3D11 context")?))
 }
 
 fn source_descriptor(source: &ID3D11Texture2D) -> D3D11_TEXTURE2D_DESC {

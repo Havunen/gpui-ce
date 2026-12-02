@@ -5,8 +5,8 @@ edition.workspace = true
 publish = false
 
 [dependencies]
-# Keep the generator compatible with the windows-core 0.100 runtime.
-windows-bindgen = "=0.100.0"
+# Keep the generator compatible with the windows-core 0.101 runtime.
+windows-bindgen = "=0.101.0"
 
 [lints]
 workspace = true

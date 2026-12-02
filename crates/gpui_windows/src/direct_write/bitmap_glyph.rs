@@ -1,8 +1,4 @@
-use std::{
-    ffi::c_void,
-    ptr::{null, null_mut},
-    slice::from_raw_parts,
-};
+use std::{ffi::c_void, ptr::null_mut, slice::from_raw_parts};
 
 use crate::bindings::Windows::Win32::*;
 use gpui::{RasterizedGlyph, RenderGlyphParams, Result, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y};
@@ -61,8 +57,9 @@ impl DirectWriteGlyphRasterizer {
         let (image, image_format) =
             load_bitmap_image(face, glyph_id, pixels_per_em.round().max(1.0) as u32)?;
 
-        let wic: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER as u32)?
+        };
 
         let bitmap = decode_bitmap_glyph(&wic, &image.data, image.bytes()?, image_format)?;
 
@@ -89,8 +86,9 @@ fn load_bitmap_image(
     }
 
     // Search every strike. A bitmap need not exist at the requested pixels per em.
-    let formats = unsafe { face.GetGlyphImageFormats(glyph_id, 0, u32::MAX) }
-        .map_err(DirectWriteRasterError::QueryBitmapFormats)?;
+    let formats =
+        unsafe { crate::com_output(|out| face.GetGlyphImageFormats(glyph_id, 0, u32::MAX, out)) }
+            .map_err(DirectWriteRasterError::QueryBitmapFormats)?;
 
     for image_format in [
         DWRITE_GLYPH_IMAGE_FORMATS_PNG,
@@ -146,7 +144,8 @@ fn decode_bitmap_glyph(
                 &GUID_WICPixelFormat32bppPBGRA,
                 width * 4,
                 bytes.len() as u32,
-                bytes.as_ptr(),
+                // WIC declares this input buffer as BYTE* and copies its pixels.
+                bytes.as_ptr().cast_mut(),
             )?
         });
     }
@@ -161,15 +160,17 @@ fn decode_bitmap_glyph(
         return Err(DirectWriteRasterError::PngBufferTooLarge(bytes.len()));
     }
 
+    // WIC declares the stream buffer as BYTE*, but decoding only reads it. The stream
+    // borrows `bytes` until the decoder is dropped.
     let stream = unsafe { wic.CreateStream()? };
     unsafe {
         stream
-            .InitializeFromMemory(bytes.as_ptr(), bytes.len() as u32)
+            .InitializeFromMemory(bytes.as_ptr().cast_mut(), bytes.len() as u32)
             .ok()?
     };
 
     let decoder =
-        unsafe { wic.CreateDecoderFromStream(&stream, null(), WICDecodeMetadataCacheOnLoad) }
+        unsafe { wic.CreateDecoderFromStream(&stream, None, WICDecodeMetadataCacheOnLoad) }
             .map_err(DirectWriteRasterError::DecodePng)?;
 
     let frame = unsafe { decoder.GetFrame(0)? };
@@ -492,8 +493,9 @@ mod tests {
     fn cbdt_image_data_survives_retrieval_decode_and_target_errors() -> Result<()> {
         let _apartment = ColorRasterApartment::new()?;
 
-        let wic: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+        let wic: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER as u32)?
+        };
 
         let system = new_text_system()?;
         let params = bitmap_test_params(&*system)?;
@@ -563,7 +565,7 @@ mod tests {
 
             let byte_count = image.data.imageDataSize;
             let max_bytes = isize::MAX;
-            image.data.imageData = null();
+            image.data.imageData = std::ptr::null();
             assert_error(
                 image.bytes(),
                 format_args!("Null bitmap glyph data pointer for a {byte_count}-byte buffer."),
@@ -620,9 +622,10 @@ mod tests {
     #[test]
     fn wic_readback_preserves_rows_and_converts_premultiplied_alpha() -> Result<()> {
         let _apartment = ColorRasterApartment::new()?;
-        let factory: IWICImagingFactory =
-            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
-        let source = [
+        let factory: IWICImagingFactory = unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER as u32)?
+        };
+        let mut source = [
             0, 0, 0, 0, 32, 64, 128, 128, 17, 18, 19, 20, 255, 0, 0, 255, 9, 8, 7, 0, 21, 22, 23,
             24,
         ];
@@ -633,7 +636,7 @@ mod tests {
                 &GUID_WICPixelFormat32bppPBGRA,
                 12,
                 source.len() as u32,
-                source.as_ptr(),
+                source.as_mut_ptr(),
             )?
         };
 

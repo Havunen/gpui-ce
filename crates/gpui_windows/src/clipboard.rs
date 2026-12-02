@@ -62,7 +62,7 @@ fn register_clipboard_format(format: PCWSTR) -> u32 {
 
 fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
     let global = unsafe { GetClipboardData(format) };
-    if global.is_invalid() {
+    if crate::invalid_handle(global) {
         return None;
     }
     LockedGlobal::lock(global)
@@ -197,7 +197,7 @@ fn set_clipboard_bytes<T>(data: &[T], format: u32) -> Result<()> {
     unsafe {
         let global = GlobalAlloc(GMEM_MOVEABLE as u32, std::mem::size_of_val(data));
         anyhow::ensure!(
-            !global.is_invalid(),
+            !global.is_null(),
             "GlobalAlloc failed: {}",
             std::io::Error::last_os_error()
         );
@@ -209,7 +209,7 @@ fn set_clipboard_bytes<T>(data: &[T], format: u32) -> Result<()> {
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as _, data.len());
         let _ = GlobalUnlock(global);
         anyhow::ensure!(
-            !SetClipboardData(format, Some(global)).is_invalid(),
+            !crate::invalid_handle(SetClipboardData(format, Some(global))),
             "SetClipboardData failed: {}",
             std::io::Error::last_os_error()
         );
@@ -355,8 +355,10 @@ fn read_image_bounded(format: u32, max_bytes: usize) -> gpui::ClipboardImageRead
 }
 
 fn read_files() -> Option<ClipboardEntry> {
-    let locked = get_clipboard_data(CF_HDROP as u32)?;
-    let hdrop = HDROP(locked.ptr as *mut _);
+    let hdrop: HDROP = unsafe { GetClipboardData(CF_HDROP as u32) }.cast();
+    if crate::invalid_handle(hdrop) {
+        return None;
+    }
     let mut filenames = Vec::new();
     with_file_names(hdrop, |name| filenames.push(std::path::PathBuf::from(name)));
     Some(ClipboardEntry::ExternalPaths(ExternalPaths(
