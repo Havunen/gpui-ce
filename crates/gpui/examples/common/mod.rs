@@ -30,6 +30,7 @@ pub fn init_example(cx: &mut App, name: impl Into<SharedString>) {
         name: name.into(),
         items: vec![MenuItem::action("Quit", Quit)],
         disabled: false,
+        role: None,
     }]);
 
     // Quit the app when all windows are closed

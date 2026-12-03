@@ -10,6 +10,9 @@ pub struct Menu {
 
     /// Whether this menu is disabled
     pub disabled: bool,
+
+    /// The role the operating system gives this menu, if any. See [`MenuRole`].
+    pub role: Option<MenuRole>,
 }
 
 impl Menu {
@@ -19,7 +22,22 @@ impl Menu {
             name: name.into(),
             items: vec![],
             disabled: false,
+            role: None,
         }
+    }
+
+    /// Set the role the operating system gives this menu
+    pub fn role(mut self, role: MenuRole) -> Self {
+        self.role = Some(role);
+        self
+    }
+
+    /// The role this menu plays: its explicit [`MenuRole`], or, when it has
+    /// none, [`MenuRole::Window`] for a menu named "Window", so menus built
+    /// before roles existed keep working. A menu with a role is recognized
+    /// whatever its name, so a translated title does not lose the role.
+    pub fn effective_role(&self) -> Option<MenuRole> {
+        effective_role(self.role, &self.name)
     }
 
     /// Set items to be in this menu
@@ -40,8 +58,23 @@ impl Menu {
             name: self.name.to_string().into(),
             items: self.items.into_iter().map(|item| item.owned()).collect(),
             disabled: self.disabled,
+            role: self.role,
         }
     }
+}
+
+/// A role the operating system gives a top-level menu. The platform finds the
+/// menu by its role rather than by its title, which may be translated.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum MenuRole {
+    /// The 'Window' menu on macOS, which the system fills with the open
+    /// windows
+    Window,
+}
+
+fn effective_role(role: Option<MenuRole>, name: &str) -> Option<MenuRole> {
+    role.or_else(|| (name == "Window").then_some(MenuRole::Window))
 }
 
 /// OS menus are menus that are recognized by the operating system
@@ -244,6 +277,16 @@ pub struct OwnedMenu {
 
     /// Whether this menu is disabled
     pub disabled: bool,
+
+    /// The role the operating system gives this menu, if any. See [`MenuRole`].
+    pub role: Option<MenuRole>,
+}
+
+impl OwnedMenu {
+    /// The role this menu plays. See [`Menu::effective_role`].
+    pub fn effective_role(&self) -> Option<MenuRole> {
+        effective_role(self.role, &self.name)
+    }
 }
 
 /// The different kinds of items that can be in a menu
@@ -412,6 +455,7 @@ mod tests {
             name: "Submenu".into(),
             items: vec![],
             disabled: true,
+            role: None,
         });
         assert_eq!(
             match &submenu {
@@ -422,5 +466,21 @@ mod tests {
         );
         assert!(!submenu.is_checked());
         assert!(submenu.is_disabled());
+    }
+
+    #[test]
+    fn menu_role_is_found_by_role_not_title() {
+        use super::MenuRole;
+
+        // A translated title keeps the role it was given.
+        let translated = Menu::new("نافذة").role(MenuRole::Window);
+        assert_eq!(translated.effective_role(), Some(MenuRole::Window));
+        assert_eq!(translated.owned().effective_role(), Some(MenuRole::Window));
+
+        // A menu without a role named "Window" keeps the role it had before
+        // roles existed; any other title has none.
+        assert_eq!(Menu::new("Window").effective_role(), Some(MenuRole::Window));
+        assert_eq!(Menu::new("نافذة").effective_role(), None);
+        assert_eq!(Menu::new("Edit").owned().effective_role(), None);
     }
 }

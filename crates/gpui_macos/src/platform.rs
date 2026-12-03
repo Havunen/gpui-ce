@@ -17,10 +17,10 @@ use dispatch2::DispatchQueue;
 use futures::channel::oneshot;
 use gpui::{
     Action, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, ForegroundExecutor,
-    KeyContext, Keymap, MacActivationPolicy, Menu, MenuItem, OsMenu, OwnedMenu, PathPromptOptions,
-    Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, Result, SystemMenuType, Task, ThermalState, WindowAppearance, WindowKind,
-    WindowParams, popup::PopupNotSupportedError,
+    KeyContext, Keymap, MacActivationPolicy, Menu, MenuItem, MenuRole, OsMenu, OwnedMenu,
+    PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper,
+    PlatformTextSystem, PlatformWindow, Result, SystemMenuType, Task, ThermalState,
+    WindowAppearance, WindowKind, WindowParams, popup::PopupNotSupportedError,
 };
 use gpui_util::{ResultExt, new_std_command};
 use itertools::Itertools;
@@ -295,7 +295,7 @@ impl MacPlatform {
             menu_item.setSubmenu(Some(&menu));
             application_menu.addItem(&menu_item);
 
-            if menu_config.name == "Window" {
+            if menu_config.effective_role() == Some(MenuRole::Window) {
                 let app: Retained<GPUIApplication> =
                     unsafe { msg_send![GPUIApplication::class(), sharedApplication] };
                 app.as_super().setWindowsMenu(Some(&menu));
@@ -447,6 +447,7 @@ impl MacPlatform {
                 name,
                 items,
                 disabled,
+                ..
             }) => {
                 let item = NSMenuItem::new(marker);
                 let submenu = NSMenu::new(marker);

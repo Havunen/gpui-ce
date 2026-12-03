@@ -170,6 +170,7 @@ fn run_example() {
             name: "Image".into(),
             items: vec![MenuItem::action("Quit", Quit)],
             disabled: false,
+            role: None,
         }]);
 
         let window_options = WindowOptions::new()

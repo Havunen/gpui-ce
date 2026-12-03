@@ -494,6 +494,7 @@ fn main() {
             name: "Styling".into(),
             items: vec![MenuItem::action("Quit", Quit)],
             disabled: false,
+            role: None,
         }]);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
