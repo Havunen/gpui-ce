@@ -2862,6 +2862,9 @@ pub struct Interactivity {
     pub(crate) key_context: Option<KeyContext>,
     pub(crate) focusable: bool,
     pub(crate) disabled: bool,
+    /// The direction the layout engine resolved for this element, once its
+    /// layout has been requested.
+    pub(crate) layout_direction: Option<crate::taffy::LayoutDirectionHandle>,
     pub(crate) tracked_focus_handle: Option<FocusHandle>,
     pub(crate) tracked_scroll_handle: Option<ScrollHandle>,
     pub(crate) scroll_anchor: Option<ScrollAnchor>,
@@ -3044,6 +3047,7 @@ impl Interactivity {
                 let style =
                     self.compute_style_internal(None, None, element_state.as_mut(), window, cx);
                 let layout_id = f(style, window, cx);
+                self.layout_direction = Some(window.layout_direction_handle(layout_id));
                 (layout_id, element_state)
             },
         )
@@ -4418,6 +4422,13 @@ impl Interactivity {
             style.refine(disabled_style);
         }
 
+        // Before layout the direction is not known yet, and the layout engine
+        // resolves the inline edges itself; from prepaint on, the element's
+        // borders and corners are drawn with them resolved.
+        if let Some(direction) = self.layout_direction.as_ref() {
+            style.resolve_inline_edges(direction.get());
+        }
+
         if let Some(element_state) = element_state {
             if let Some(transitions) = self.style_transitions.as_ref() {
                 if transitions.apply(
@@ -5329,6 +5340,119 @@ impl ScrollHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{LayoutDirection, ScaledPixels};
+
+    /// Lays out and paints a row whose start side has padding, a border and
+    /// rounded corners. Returns the child's bounds, the row's background quad
+    /// and its border quad.
+    fn draw_inline_edge_row(
+        cx: &mut TestAppContext,
+        direction: LayoutDirection,
+    ) -> (Bounds<Pixels>, crate::Quad, crate::Quad, f32) {
+        let row_color = hsla(0.6, 0.5, 0.5, 1.0);
+        let border_color = hsla(0.1, 0.5, 0.5, 1.0);
+        let child_bounds = Rc::new(RefCell::new(Vec::new()));
+        let captured = child_bounds.clone();
+        let window = cx.add_empty_window();
+        window.draw(
+            point(px(0.), px(0.)),
+            size(px(100.), px(40.)),
+            move |_, _| {
+                div()
+                    .direction(direction)
+                    .flex()
+                    .w(px(100.))
+                    .h(px(40.))
+                    .bg(row_color)
+                    .ps(px(10.))
+                    .border_s(px(2.))
+                    .border_color(border_color)
+                    .rounded_ss(px(6.))
+                    .rounded_ee(px(3.))
+                    .child(div().w(px(20.)).h(px(20.)))
+                    .on_children_prepainted(move |bounds, _, _| {
+                        *captured.borrow_mut() = bounds;
+                    })
+                    .into_any_element()
+            },
+        );
+        let (background, border, scale) = window.update(|window, _| {
+            let quads = &window.rendered_frame.scene.quads;
+            let background = quads
+                .iter()
+                .find(|quad| quad.background.solid == row_color.into())
+                .cloned()
+                .expect("the row painted its background");
+            let border = quads
+                .iter()
+                .find(|quad| quad.border_color.solid == border_color.into())
+                .cloned()
+                .expect("the row painted its border");
+            (background, border, window.scale_factor())
+        });
+        let child = child_bounds.borrow()[0];
+        (child, background, border, scale)
+    }
+
+    #[gpui::test]
+    fn inline_start_edges_follow_the_direction(cx: &mut TestAppContext) {
+        let (child, background, border, scale) =
+            draw_inline_edge_row(cx, LayoutDirection::LeftToRight);
+        // Start is the left: a 2px border and 10px of padding before the child.
+        // The scene is in device pixels.
+        assert_eq!(child.origin.x, px(12.));
+        assert_eq!(border.border_widths.left, ScaledPixels(2. * scale));
+        assert_eq!(border.border_widths.right, ScaledPixels(0. * scale));
+        assert_eq!(background.corner_radii.top_left, ScaledPixels(6. * scale));
+        assert_eq!(
+            background.corner_radii.bottom_right,
+            ScaledPixels(3. * scale)
+        );
+        assert_eq!(background.corner_radii.top_right, ScaledPixels(0. * scale));
+        assert_eq!(border.corner_radii, background.corner_radii);
+
+        let (child, background, border, scale) =
+            draw_inline_edge_row(cx, LayoutDirection::RightToLeft);
+        // Start is the right, and the row's children start there too.
+        assert_eq!(child.right(), px(100. - 12.));
+        assert_eq!(border.border_widths.right, ScaledPixels(2. * scale));
+        assert_eq!(border.border_widths.left, ScaledPixels(0. * scale));
+        assert_eq!(background.corner_radii.top_right, ScaledPixels(6. * scale));
+        assert_eq!(
+            background.corner_radii.bottom_left,
+            ScaledPixels(3. * scale)
+        );
+        assert_eq!(background.corner_radii.top_left, ScaledPixels(0. * scale));
+        assert_eq!(border.corner_radii, background.corner_radii);
+    }
+
+    #[gpui::test]
+    fn physical_edges_stay_where_they_are_in_either_direction(cx: &mut TestAppContext) {
+        for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
+            let child_bounds = Rc::new(RefCell::new(Vec::new()));
+            let captured = child_bounds.clone();
+            let window = cx.add_empty_window();
+            window.draw(
+                point(px(0.), px(0.)),
+                size(px(100.), px(40.)),
+                move |_, _| {
+                    div()
+                        .direction(direction)
+                        .w(px(100.))
+                        .pl(px(10.))
+                        .child(div().w_full().h(px(20.)))
+                        .on_children_prepainted(move |bounds, _, _| {
+                            *captured.borrow_mut() = bounds;
+                        })
+                        .into_any_element()
+                },
+            );
+            // `pl` pads the left whatever the direction.
+            let child = child_bounds.borrow()[0];
+            assert_eq!(child.origin.x, px(10.), "{direction:?}");
+            assert_eq!(child.size.width, px(90.), "{direction:?}");
+        }
+    }
 
     #[gpui::test]
     fn inline_div_places_element_children_in_text_flow(cx: &mut TestAppContext) {

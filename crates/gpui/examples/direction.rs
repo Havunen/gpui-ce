@@ -113,6 +113,18 @@ impl Render for DirectionExample {
                             .child(div().p_2().bg(rgb(0xbe123c)).child("Third")),
                     )
                     .child(
+                        div()
+                            .py_2()
+                            .ps_8()
+                            .pe_2()
+                            .border_s_4()
+                            .border_color(rgb(0xf59e0b))
+                            .rounded_se(px(12.))
+                            .rounded_ee(px(12.))
+                            .bg(rgb(0x1e293b))
+                            .child("Start padding and border: they move to the right in RTL."),
+                    )
+                    .child(
                         text_input("direction-input")
                             .direction(self.direction)
                             .text_start()

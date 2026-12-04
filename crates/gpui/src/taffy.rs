@@ -55,6 +55,15 @@ struct DirectionMetadata {
     auto_direction_hint: Option<ResolvedDirection>,
     logical_children: Option<Vec<LayoutId>>,
     resolved: LayoutDirectionHandle,
+    /// The node's style while it has edges named by inline direction, kept
+    /// to resolve them into physical edges once the direction is known.
+    inline_edges: Option<Box<InlineEdgeLayout>>,
+}
+
+struct InlineEdgeLayout {
+    style: Style,
+    rem_size: Pixels,
+    scale_factor: f32,
 }
 
 pub struct TaffyLayoutEngine {
@@ -125,7 +134,7 @@ impl TaffyLayoutEngine {
                 .into()
         };
 
-        self.record_style(node_id, &style);
+        self.record_style(node_id, &style, rem_size, scale_factor);
 
         node_id
     }
@@ -159,12 +168,18 @@ impl TaffyLayoutEngine {
             )
             .expect(EXPECT_MESSAGE)
             .into();
-        self.record_style(node_id, &style);
+        self.record_style(node_id, &style, rem_size, scale_factor);
 
         node_id
     }
 
-    fn record_style(&mut self, node_id: LayoutId, style: &Style) {
+    fn record_style(
+        &mut self,
+        node_id: LayoutId,
+        style: &Style,
+        rem_size: Pixels,
+        scale_factor: f32,
+    ) {
         if style.vertical_align != VerticalAlign::Baseline {
             self.vertical_alignments
                 .insert(node_id, style.vertical_align);
@@ -181,6 +196,13 @@ impl TaffyLayoutEngine {
                 auto_direction_hint: None,
                 logical_children: None,
                 resolved: LayoutDirectionHandle::new(),
+                inline_edges: style.has_inline_edges().then(|| {
+                    Box::new(InlineEdgeLayout {
+                        style: style.clone(),
+                        rem_size,
+                        scale_factor,
+                    })
+                }),
             },
         );
     }
@@ -296,19 +318,29 @@ impl TaffyLayoutEngine {
             ResolvedDirection::LeftToRight => taffy::style::Direction::Ltr,
             ResolvedDirection::RightToLeft => taffy::style::Direction::Rtl,
         };
-        if self
-            .taffy
-            .style(node_id.into())
-            .expect(EXPECT_MESSAGE)
-            .direction
-            != taffy_direction
-        {
-            let mut style = self
-                .taffy
-                .style(node_id.into())
-                .expect(EXPECT_MESSAGE)
-                .clone();
+        let inline_edges = metadata.inline_edges.as_ref().map(|inline| {
+            let mut style = inline.style.clone();
+            style.resolve_inline_edges(resolved);
+            let taffy_style: taffy::style::Style =
+                style.to_taffy(inline.rem_size, inline.scale_factor);
+            taffy_style
+        });
+        let current = self.taffy.style(node_id.into()).expect(EXPECT_MESSAGE);
+        let edges_changed = inline_edges.as_ref().is_some_and(|edges| {
+            current.inset != edges.inset
+                || current.margin != edges.margin
+                || current.padding != edges.padding
+                || current.border != edges.border
+        });
+        if current.direction != taffy_direction || edges_changed {
+            let mut style = current.clone();
             style.direction = taffy_direction;
+            if let Some(edges) = inline_edges {
+                style.inset = edges.inset;
+                style.margin = edges.margin;
+                style.padding = edges.padding;
+                style.border = edges.border;
+            }
             self.taffy
                 .set_style(node_id.into(), style)
                 .expect(EXPECT_MESSAGE);
@@ -1217,6 +1249,82 @@ mod tests {
             engine.direction_handle(inherited_grandchild).get(),
             ResolvedDirection::RightToLeft
         );
+    }
+
+    #[test]
+    fn inline_edges_resolve_to_physical_sides_by_direction() {
+        let row = |direction| {
+            let mut style = direction_style(direction);
+            style.inline_padding.start = Some(px(10.).into());
+            style.inline_margin.end = Some(px(4.).into());
+            style.inline_border_widths.start = Some(px(2.).into());
+            style.inline_inset.start = Some(px(1.).into());
+            style
+        };
+        let mut engine = TaffyLayoutEngine::new();
+        let ltr = engine.request_layout(row(LayoutDirection::LeftToRight), px(16.0), 1.0, &[]);
+        let rtl = engine.request_layout(row(LayoutDirection::RightToLeft), px(16.0), 1.0, &[]);
+        let inherits = engine.request_layout(row(LayoutDirection::Inherit), px(16.0), 1.0, &[]);
+        let rtl_parent = engine.request_layout(
+            direction_style(LayoutDirection::RightToLeft),
+            px(16.0),
+            1.0,
+            &[inherits],
+        );
+        let root = engine.request_layout(
+            direction_style(LayoutDirection::Inherit),
+            px(16.0),
+            1.0,
+            &[ltr, rtl, rtl_parent],
+        );
+
+        let _ = engine.resolve_directions(root, ResolvedDirection::LeftToRight);
+
+        let length = taffy::style::LengthPercentage::length;
+        let auto = taffy::style::LengthPercentageAuto::auto();
+        let zero = length(0.);
+        let ltr_style = engine.taffy.style(ltr.into()).unwrap();
+        assert_eq!(
+            (ltr_style.padding.left, ltr_style.padding.right),
+            (length(10.), zero)
+        );
+        assert_eq!(
+            (ltr_style.margin.left, ltr_style.margin.right),
+            (
+                taffy::style::LengthPercentageAuto::length(0.),
+                taffy::style::LengthPercentageAuto::length(4.)
+            )
+        );
+        assert_eq!(
+            (ltr_style.border.left, ltr_style.border.right),
+            (length(2.), zero)
+        );
+        assert_eq!(
+            (ltr_style.inset.left, ltr_style.inset.right),
+            (taffy::style::LengthPercentageAuto::length(1.), auto)
+        );
+        for rtl in [rtl, inherits] {
+            let rtl_style = engine.taffy.style(rtl.into()).unwrap();
+            assert_eq!(
+                (rtl_style.padding.left, rtl_style.padding.right),
+                (zero, length(10.))
+            );
+            assert_eq!(
+                (rtl_style.margin.left, rtl_style.margin.right),
+                (
+                    taffy::style::LengthPercentageAuto::length(4.),
+                    taffy::style::LengthPercentageAuto::length(0.)
+                )
+            );
+            assert_eq!(
+                (rtl_style.border.left, rtl_style.border.right),
+                (zero, length(2.))
+            );
+            assert_eq!(
+                (rtl_style.inset.left, rtl_style.inset.right),
+                (auto, taffy::style::LengthPercentageAuto::length(1.))
+            );
+        }
     }
 
     #[test]

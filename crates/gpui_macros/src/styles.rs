@@ -320,11 +320,20 @@ fn generate_transition_application(field: &CanonicalStyleTransitionField) -> Tok
 fn style_transition_specs() -> Vec<StyleTransitionSpec> {
     let mut specs = Vec::new();
 
+    // Values named by inline direction are written into the physical sides
+    // before transitions run, so the physical sides' transitions animate them.
+    let physical = |fields: &Vec<TokenStream2>| {
+        !fields
+            .iter()
+            .any(|field| field.to_string().starts_with("inline_"))
+    };
+
     for prefix in box_prefixes()
         .into_iter()
         .chain(margin_box_style_prefixes())
         .chain(padding_box_style_prefixes())
         .chain(position_box_style_prefixes())
+        .filter(|prefix| physical(&prefix.fields))
     {
         specs.push(StyleTransitionSpec {
             name: prefix.prefix,
@@ -336,7 +345,10 @@ fn style_transition_specs() -> Vec<StyleTransitionSpec> {
         });
     }
 
-    for prefix in corner_prefixes() {
+    for prefix in corner_prefixes()
+        .into_iter()
+        .filter(|prefix| physical(&prefix.fields))
+    {
         specs.push(StyleTransitionSpec {
             name: prefix.prefix,
             fields: prefix
@@ -347,7 +359,10 @@ fn style_transition_specs() -> Vec<StyleTransitionSpec> {
         });
     }
 
-    for prefix in border_prefixes() {
+    for prefix in border_prefixes()
+        .into_iter()
+        .filter(|prefix| physical(&prefix.fields))
+    {
         specs.push(StyleTransitionSpec {
             name: prefix.prefix,
             fields: prefix
@@ -1260,6 +1275,18 @@ fn margin_box_style_prefixes() -> Vec<BoxStylePrefix> {
             fields: vec![quote! { margin.right }],
             doc_string_prefix: "Sets the right margin of the element. [Docs](https://tailwindcss.com/docs/margin#add-margin-to-a-single-side)",
         },
+        BoxStylePrefix {
+            prefix: "ms",
+            auto_allowed: true,
+            fields: vec![quote! { inline_margin.start }],
+            doc_string_prefix: "Sets the margin on the inline start side of the element: the left in left-to-right layout and the right in right-to-left layout. [Docs](https://tailwindcss.com/docs/margin#using-logical-properties)",
+        },
+        BoxStylePrefix {
+            prefix: "me",
+            auto_allowed: true,
+            fields: vec![quote! { inline_margin.end }],
+            doc_string_prefix: "Sets the margin on the inline end side of the element: the right in left-to-right layout and the left in right-to-left layout. [Docs](https://tailwindcss.com/docs/margin#using-logical-properties)",
+        },
     ]
 }
 
@@ -1312,6 +1339,18 @@ fn padding_box_style_prefixes() -> Vec<BoxStylePrefix> {
             fields: vec![quote! { padding.right }],
             doc_string_prefix: "Sets the right padding of the element. [Docs](https://tailwindcss.com/docs/padding#add-padding-to-a-single-side)",
         },
+        BoxStylePrefix {
+            prefix: "ps",
+            auto_allowed: false,
+            fields: vec![quote! { inline_padding.start }],
+            doc_string_prefix: "Sets the padding on the inline start side of the element: the left in left-to-right layout and the right in right-to-left layout. [Docs](https://tailwindcss.com/docs/padding#using-logical-properties)",
+        },
+        BoxStylePrefix {
+            prefix: "pe",
+            auto_allowed: false,
+            fields: vec![quote! { inline_padding.end }],
+            doc_string_prefix: "Sets the padding on the inline end side of the element: the right in left-to-right layout and the left in right-to-left layout. [Docs](https://tailwindcss.com/docs/padding#using-logical-properties)",
+        },
     ]
 }
 
@@ -1351,6 +1390,18 @@ fn position_box_style_prefixes() -> Vec<BoxStylePrefix> {
             auto_allowed: true,
             fields: vec![quote! { inset.right }],
             doc_string_prefix: "Sets the right value of a positioned element. [Docs](https://tailwindcss.com/docs/top-right-bottom-left)",
+        },
+        BoxStylePrefix {
+            prefix: "inset_s",
+            auto_allowed: true,
+            fields: vec![quote! { inline_inset.start }],
+            doc_string_prefix: "Sets the inline start offset of a positioned element: the left in left-to-right layout and the right in right-to-left layout. [Docs](https://tailwindcss.com/docs/top-right-bottom-left#using-logical-properties)",
+        },
+        BoxStylePrefix {
+            prefix: "inset_e",
+            auto_allowed: true,
+            fields: vec![quote! { inline_inset.end }],
+            doc_string_prefix: "Sets the inline end offset of a positioned element: the right in left-to-right layout and the left in right-to-left layout. [Docs](https://tailwindcss.com/docs/top-right-bottom-left#using-logical-properties)",
         },
     ]
 }
@@ -1737,6 +1788,42 @@ fn corner_prefixes() -> Vec<CornerStylePrefix> {
             fields: vec![quote! { corner_radii.bottom_right }],
             doc_string_prefix: "Sets the border radius of the bottom right corner of the element. [Docs](https://tailwindcss.com/docs/border-radius#rounding-corners-separately)",
         },
+        CornerStylePrefix {
+            prefix: "rounded_s",
+            fields: vec![
+                quote! { inline_corner_radii.top_start },
+                quote! { inline_corner_radii.bottom_start },
+            ],
+            doc_string_prefix: "Sets the border radius of the inline start side of the element: the left in left-to-right layout and the right in right-to-left layout. [Docs](https://tailwindcss.com/docs/border-radius#using-logical-properties)",
+        },
+        CornerStylePrefix {
+            prefix: "rounded_e",
+            fields: vec![
+                quote! { inline_corner_radii.top_end },
+                quote! { inline_corner_radii.bottom_end },
+            ],
+            doc_string_prefix: "Sets the border radius of the inline end side of the element: the right in left-to-right layout and the left in right-to-left layout. [Docs](https://tailwindcss.com/docs/border-radius#using-logical-properties)",
+        },
+        CornerStylePrefix {
+            prefix: "rounded_ss",
+            fields: vec![quote! { inline_corner_radii.top_start }],
+            doc_string_prefix: "Sets the border radius of the top corner on the inline start side: the top left in left-to-right layout and the top right in right-to-left layout. [Docs](https://tailwindcss.com/docs/border-radius#using-logical-properties)",
+        },
+        CornerStylePrefix {
+            prefix: "rounded_se",
+            fields: vec![quote! { inline_corner_radii.top_end }],
+            doc_string_prefix: "Sets the border radius of the top corner on the inline end side: the top right in left-to-right layout and the top left in right-to-left layout. [Docs](https://tailwindcss.com/docs/border-radius#using-logical-properties)",
+        },
+        CornerStylePrefix {
+            prefix: "rounded_es",
+            fields: vec![quote! { inline_corner_radii.bottom_start }],
+            doc_string_prefix: "Sets the border radius of the bottom corner on the inline start side: the bottom left in left-to-right layout and the bottom right in right-to-left layout. [Docs](https://tailwindcss.com/docs/border-radius#using-logical-properties)",
+        },
+        CornerStylePrefix {
+            prefix: "rounded_ee",
+            fields: vec![quote! { inline_corner_radii.bottom_end }],
+            doc_string_prefix: "Sets the border radius of the bottom corner on the inline end side: the bottom right in left-to-right layout and the bottom left in right-to-left layout. [Docs](https://tailwindcss.com/docs/border-radius#using-logical-properties)",
+        },
     ]
 }
 
@@ -1897,6 +1984,16 @@ fn border_prefixes() -> Vec<BorderStylePrefix> {
                 quote! { border_widths.bottom },
             ],
             doc_string_prefix: "Sets the border width of the horizontal sides of the element. [Docs](https://tailwindcss.com/docs/border-width#horizontal-and-vertical-sides)",
+        },
+        BorderStylePrefix {
+            prefix: "border_s",
+            fields: vec![quote! { inline_border_widths.start }],
+            doc_string_prefix: "Sets the border width of the inline start side of the element: the left in left-to-right layout and the right in right-to-left layout. [Docs](https://tailwindcss.com/docs/border-width#using-logical-properties)",
+        },
+        BorderStylePrefix {
+            prefix: "border_e",
+            fields: vec![quote! { inline_border_widths.end }],
+            doc_string_prefix: "Sets the border width of the inline end side of the element: the right in left-to-right layout and the left in right-to-left layout. [Docs](https://tailwindcss.com/docs/border-width#using-logical-properties)",
         },
     ]
 }

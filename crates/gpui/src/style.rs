@@ -3,9 +3,10 @@ use crate::refineable::Refineable;
 use crate::{
     AbsoluteLength, App, Background, BorderStyle, Bounds, ColorExt, ContentMask, Corners,
     CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font,
-    FontFallbacks, FontFeatures, FontStyle, FontWeight, FontWidth, GridLocation, Length, PaintQuad,
-    Pixels, Point, PointRefinement, ScaledPixels, SharedString, Size, SizeRefinement, Styled,
-    TextRun, Window, black, phi, point, px, rems, size,
+    FontFallbacks, FontFeatures, FontStyle, FontWeight, FontWidth, GridLocation, InlineCorners,
+    InlineCornersRefinement, InlineEdges, InlineEdgesRefinement, Length, PaintQuad, Pixels, Point,
+    PointRefinement, ScaledPixels, SharedString, Size, SizeRefinement, Styled, TextRun, Window,
+    black, phi, point, px, rems, size,
 };
 use palette::{Hsla, IntoColor, rgb::Rgba};
 use schemars::JsonSchema;
@@ -289,6 +290,10 @@ pub struct Style {
     /// How should the position of this element be tweaked relative to the layout defined?
     #[refineable]
     pub inset: Edges<Length>,
+    /// Inset on the inline start and end edges, which resolve to `inset.left`
+    /// and `inset.right` by direction. See [`InlineEdges`].
+    #[refineable]
+    pub inline_inset: InlineEdges<Length>,
 
     // Size properties
     /// Sets the initial size of the item
@@ -313,6 +318,15 @@ pub struct Style {
     /// How large should the border be on each side?
     #[refineable]
     pub border_widths: Edges<AbsoluteLength>,
+    /// Margin on the inline start and end edges. See [`InlineEdges`].
+    #[refineable]
+    pub inline_margin: InlineEdges<Length>,
+    /// Padding on the inline start and end edges. See [`InlineEdges`].
+    #[refineable]
+    pub inline_padding: InlineEdges<DefiniteLength>,
+    /// Border width on the inline start and end edges. See [`InlineEdges`].
+    #[refineable]
+    pub inline_border_widths: InlineEdges<AbsoluteLength>,
 
     // Alignment properties
     /// How this node's children aligned in the cross/block axis?
@@ -359,6 +373,9 @@ pub struct Style {
     /// The radius of the corners of this element
     #[refineable]
     pub corner_radii: Corners<AbsoluteLength>,
+    /// Corner radii named by inline direction. See [`InlineCorners`].
+    #[refineable]
+    pub inline_corner_radii: InlineCorners<AbsoluteLength>,
 
     /// Controls the transition from each rounded corner to the straight edges.
     /// `0.0` produces circular corners. `1.0` applies maximum smoothing.
@@ -1098,6 +1115,32 @@ impl Style {
     }
 }
 
+impl Style {
+    /// Whether any inset, margin, padding, border width or corner radius is
+    /// named by inline direction rather than by side.
+    pub fn has_inline_edges(&self) -> bool {
+        self.inline_inset.is_set()
+            || self.inline_margin.is_set()
+            || self.inline_padding.is_set()
+            || self.inline_border_widths.is_set()
+            || self.inline_corner_radii.is_set()
+    }
+
+    /// Writes the values named by inline direction into the physical sides
+    /// and corners they mean in `direction`. The inline values stay, so the
+    /// style can be resolved again for another direction.
+    pub(crate) fn resolve_inline_edges(&mut self, direction: ResolvedDirection) {
+        self.inline_inset.resolve_into(&mut self.inset, direction);
+        self.inline_margin.resolve_into(&mut self.margin, direction);
+        self.inline_padding
+            .resolve_into(&mut self.padding, direction);
+        self.inline_border_widths
+            .resolve_into(&mut self.border_widths, direction);
+        self.inline_corner_radii
+            .resolve_into(&mut self.corner_radii, direction);
+    }
+}
+
 impl Default for Style {
     fn default() -> Self {
         Style {
@@ -1116,9 +1159,13 @@ impl Default for Style {
             scrollbar_width: AbsoluteLength::default(),
             position: Position::Relative,
             inset: Edges::auto(),
+            inline_inset: InlineEdges::default(),
             margin: Edges::<Length>::zero(),
             padding: Edges::<DefiniteLength>::zero(),
             border_widths: Edges::<AbsoluteLength>::zero(),
+            inline_margin: InlineEdges::default(),
+            inline_padding: InlineEdges::default(),
+            inline_border_widths: InlineEdges::default(),
             size: Size::auto(),
             min_size: Size::auto(),
             max_size: Size::auto(),
@@ -1142,6 +1189,7 @@ impl Default for Style {
             border_dashed_length: crate::scene::DEFAULT_BORDER_DASHED_LENGTH,
             border_dashed_gap: crate::scene::DEFAULT_BORDER_DASHED_GAP,
             corner_radii: Corners::default(),
+            inline_corner_radii: InlineCorners::default(),
             corner_smoothing: None,
             box_shadow: Default::default(),
             ring: Default::default(),
@@ -2069,5 +2117,88 @@ mod tests {
         assert_eq!(inset.color, gradient);
         assert!(inset.inset);
         assert_eq!(style.ring, RingStyle::default());
+    }
+
+    #[test]
+    fn inline_edges_and_corners_resolve_and_leave_unset_sides_alone() {
+        use crate::{
+            AbsoluteLength, Corners, Edges, InlineCorners, InlineEdges, ResolvedDirection,
+        };
+
+        let edges = InlineEdges::<AbsoluteLength> {
+            start: Some(px(4.).into()),
+            end: None,
+        };
+        let physical = Edges::<AbsoluteLength> {
+            left: px(1.).into(),
+            right: px(2.).into(),
+            ..Default::default()
+        };
+        let mut ltr = physical;
+        edges.resolve_into(&mut ltr, ResolvedDirection::LeftToRight);
+        assert_eq!((ltr.left, ltr.right), (px(4.).into(), px(2.).into()));
+        let mut rtl = physical;
+        edges.resolve_into(&mut rtl, ResolvedDirection::RightToLeft);
+        assert_eq!((rtl.left, rtl.right), (px(1.).into(), px(4.).into()));
+
+        let corners = InlineCorners::<AbsoluteLength> {
+            top_start: Some(px(1.).into()),
+            top_end: Some(px(2.).into()),
+            bottom_start: Some(px(3.).into()),
+            bottom_end: None,
+        };
+        let mut ltr = Corners::<AbsoluteLength>::default();
+        corners.resolve_into(&mut ltr, ResolvedDirection::LeftToRight);
+        assert_eq!(
+            (
+                ltr.top_left,
+                ltr.top_right,
+                ltr.bottom_left,
+                ltr.bottom_right
+            ),
+            (
+                px(1.).into(),
+                px(2.).into(),
+                px(3.).into(),
+                AbsoluteLength::default()
+            )
+        );
+        let mut rtl = Corners::<AbsoluteLength>::default();
+        corners.resolve_into(&mut rtl, ResolvedDirection::RightToLeft);
+        assert_eq!(
+            (
+                rtl.top_left,
+                rtl.top_right,
+                rtl.bottom_left,
+                rtl.bottom_right
+            ),
+            (
+                px(2.).into(),
+                px(1.).into(),
+                AbsoluteLength::default(),
+                px(3.).into()
+            )
+        );
+
+        assert!(!InlineEdges::<AbsoluteLength>::default().is_set());
+        assert!(edges.is_set());
+        assert!(!InlineCorners::<AbsoluteLength>::default().is_set());
+        assert!(corners.is_set());
+    }
+
+    #[test]
+    fn a_style_resolves_again_for_another_direction() {
+        use crate::{ResolvedDirection, Style};
+
+        let mut style = Style::default();
+        assert!(!style.has_inline_edges());
+        style.inline_padding.start = Some(px(8.).into());
+        assert!(style.has_inline_edges());
+        style.resolve_inline_edges(ResolvedDirection::RightToLeft);
+        assert_eq!(style.padding.right, px(8.).into());
+        // Resolving keeps the inline value, so a later direction wins.
+        style.padding.right = px(0.).into();
+        style.resolve_inline_edges(ResolvedDirection::LeftToRight);
+        assert_eq!(style.padding.left, px(8.).into());
     }
 }

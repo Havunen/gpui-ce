@@ -19,7 +19,7 @@ use std::{
 };
 use taffy::prelude::{TaffyGridLine, TaffyGridSpan};
 
-use crate::{App, DisplayId};
+use crate::{App, DisplayId, ResolvedDirection};
 
 /// Axis in a 2D cartesian space.
 #[derive(Copy, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
@@ -2290,6 +2290,101 @@ impl Anchor {
             self,
             Self::TopCenter | Self::BottomCenter | Self::LeftCenter | Self::RightCenter
         )
+    }
+}
+
+/// The left and right edges of a box named by inline direction instead of by
+/// side: `start` is the left edge in left-to-right layout and the right edge
+/// in right-to-left layout, and `end` is the other one.
+///
+/// An unset value leaves the physical edge it would resolve to as it is; a set
+/// value replaces it.
+#[derive(Refineable, Clone, Default, Debug, Eq, PartialEq)]
+#[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InlineEdges<T: Clone + Debug + Default + PartialEq> {
+    /// The value for the edge where inline content starts.
+    pub start: Option<T>,
+    /// The value for the edge where inline content ends.
+    pub end: Option<T>,
+}
+
+impl<T: Clone + Debug + Default + PartialEq> InlineEdges<T> {
+    /// Whether either edge is set.
+    pub fn is_set(&self) -> bool {
+        self.start.is_some() || self.end.is_some()
+    }
+
+    /// Writes the set values into the physical left and right of `edges` for
+    /// `direction`.
+    pub(crate) fn resolve_into(&self, edges: &mut Edges<T>, direction: ResolvedDirection) {
+        let (start, end) = match direction {
+            ResolvedDirection::LeftToRight => (&mut edges.left, &mut edges.right),
+            ResolvedDirection::RightToLeft => (&mut edges.right, &mut edges.left),
+        };
+        if let Some(value) = &self.start {
+            *start = value.clone();
+        }
+        if let Some(value) = &self.end {
+            *end = value.clone();
+        }
+    }
+}
+
+/// The corners of a box named by inline direction instead of by side.
+/// `top_start` is the top-left corner in left-to-right layout and the
+/// top-right corner in right-to-left layout, and so on.
+///
+/// An unset value leaves the physical corner it would resolve to as it is; a
+/// set value replaces it.
+#[derive(Refineable, Clone, Default, Debug, Eq, PartialEq)]
+#[refineable(Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct InlineCorners<T: Clone + Debug + Default + PartialEq> {
+    /// The top corner on the start side.
+    pub top_start: Option<T>,
+    /// The top corner on the end side.
+    pub top_end: Option<T>,
+    /// The bottom corner on the start side.
+    pub bottom_start: Option<T>,
+    /// The bottom corner on the end side.
+    pub bottom_end: Option<T>,
+}
+
+impl<T: Clone + Debug + Default + PartialEq> InlineCorners<T> {
+    /// Whether any corner is set.
+    pub fn is_set(&self) -> bool {
+        self.top_start.is_some()
+            || self.top_end.is_some()
+            || self.bottom_start.is_some()
+            || self.bottom_end.is_some()
+    }
+
+    /// Writes the set values into the physical corners of `corners` for
+    /// `direction`.
+    pub(crate) fn resolve_into(&self, corners: &mut Corners<T>, direction: ResolvedDirection) {
+        let (top_start, top_end, bottom_start, bottom_end) = match direction {
+            ResolvedDirection::LeftToRight => (
+                &mut corners.top_left,
+                &mut corners.top_right,
+                &mut corners.bottom_left,
+                &mut corners.bottom_right,
+            ),
+            ResolvedDirection::RightToLeft => (
+                &mut corners.top_right,
+                &mut corners.top_left,
+                &mut corners.bottom_right,
+                &mut corners.bottom_left,
+            ),
+        };
+        for (value, corner) in [
+            (&self.top_start, top_start),
+            (&self.top_end, top_end),
+            (&self.bottom_start, bottom_start),
+            (&self.bottom_end, bottom_end),
+        ] {
+            if let Some(value) = value {
+                *corner = value.clone();
+            }
+        }
     }
 }
 
