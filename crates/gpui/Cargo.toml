@@ -45,6 +45,9 @@ stacker = ["dep:stacksafe"]
 embedded-assets = ["dep:rust-embed"]
 hot-patching = ["dep:dioxus-devtools", "dep:subsecond"]
 image-default-formats = ["image/default-formats"]
+# Preserve the published feature name: this crate no longer uses font-kit
+# itself, the macOS text system in `gpui_macos` does.
+font-kit = []
 
 [lib]
 name = "gpui"
@@ -142,8 +145,6 @@ subsecond = { version = "=0.7.10", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-video.workspace = true
-core-text.workspace = true
-font-kit = { workspace = true, optional = true, features = ["freetype-bundled"] }
 foreign-types.workspace = true
 log.workspace = true
 objc2 = { workspace = true, optional = true }
@@ -181,13 +182,8 @@ web-sys = { version = "0.3", features = ["console"] }
 [build-dependencies]
 embed-resource = { workspace = true, optional = true }
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
-bindgen.workspace = true
-
 [package.metadata.cargo-shear]
 ignored = [
-  "bindgen",
-  "font-kit",
   "getrandom",
   "objc2",
   "objc2-metal",

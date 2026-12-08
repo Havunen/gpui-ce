@@ -177,7 +177,7 @@ impl FontStore {
             let font = FontRef::from_index(data.as_ref(), index)
                 .context("cannot intern a font face Skrifa cannot parse")?;
             font.axes()
-                .location(synthesis.variation_settings().iter().copied())
+                .location(synthesis_variations(&synthesis))
                 .coords()
                 .to_vec()
         };
@@ -243,6 +243,13 @@ impl FontStore {
     }
 }
 
+/// The variation settings a synthesis applies, with tags Skrifa understands.
+fn synthesis_variations(synthesis: &Synthesis) -> impl Iterator<Item = (Tag, f32)> + '_ {
+    synthesis
+        .variation_settings()
+        .map(|(tag, value)| (Tag::new(&tag.to_bytes()), value))
+}
+
 /// Rebuilds the design-space settings used by shaping, then verifies their normalized location.
 fn verified_design_variations(
     font: &FontRef<'_>,
@@ -260,7 +267,7 @@ fn verified_design_variations(
         })
         .collect::<Vec<_>>();
 
-    let settings = synthesis.variation_settings().iter().copied().chain(
+    let settings = synthesis_variations(&synthesis).chain(
         shaping_variations
             .iter()
             .map(|variation| (variation.tag, variation.value)),

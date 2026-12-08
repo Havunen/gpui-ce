@@ -20,9 +20,9 @@ use parley::setting::Tag;
 use parley::{
     Affinity, Alignment, AlignmentOptions, CHROMIUM_LINE_BREAK_OVERRIDE, Cluster, Cursor,
     FontContext, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontStyle,
-    FontVariation as ParleyFontVariation, FontWeight, FontWidth, GenericFamily, InlineBox,
-    InlineBoxKind, Layout, LayoutContext, Line, LineHeight, LineMetrics, PositionedLayoutItem,
-    Selection, StyleProperty, VerticalAlign,
+    FontVariation as ParleyFontVariation, FontWeight, FontWidth, GenericFamily, InlineBox, Layout,
+    LayoutContext, Line, LineHeight, LineMetrics, PositionedLayoutItem, Selection, StyleProperty,
+    VerticalAlign,
 };
 use skrifa::instance::NormalizedCoord;
 use std::{
@@ -2093,7 +2093,6 @@ impl ParleyTextSystem {
             for inline_box in inline_boxes {
                 builder.push_inline_box(InlineBox {
                     id: inline_box.id,
-                    kind: InlineBoxKind::InFlow,
                     index: inline_box.index,
                     width: f32::from(inline_box.size.width),
                     height: f32::from(inline_box.size.height),

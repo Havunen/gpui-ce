@@ -22,7 +22,7 @@ anyhow = "1"
 async_zip = { version = "0.0.19", features = ["deflate", "deflate64"] }
 collections = { package = "gpui_ce_collections", version = "0.4.0", path = "../gpui_collections" }
 dunce = "1"
-futures-lite = "2.6"
+futures-lite = "2.7"
 futures = "0.3"
 globset = "0.4"
 itertools = "0.15"
@@ -50,8 +50,7 @@ path = { package = "gpui_ce_path", version = "0.4.0", path = "../gpui_path", fea
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 smol = "2"
-async-fs = "2.2"
-walkdir = "2.5"
+async-fs = "2.3"
 dirs = "7.0"
 
 [target.'cfg(unix)'.dependencies]
@@ -60,7 +59,7 @@ libc = "0.2"
 nix = { version = "0.32", features = ["user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-mach2 = "0.7"
+mach2 = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 which = "8.0"
@@ -72,6 +71,9 @@ rand = "0.10"
 path = { package = "gpui_ce_path", version = "0.4.0", path = "../gpui_path", features = [
   "test-support",
 ] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+walkdir = "3.0"
 
 [lints]
 workspace = true
